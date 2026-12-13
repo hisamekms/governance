@@ -1,5 +1,6 @@
 // Out-of-band administration with direct access to the database: bootstrap, principals, tokens and repositories.
 // This is the top trust boundary: it is never exposed through the API that agents (or MCP) reach.
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { PRINCIPAL_KINDS, ROLES, parseScopeKey, type PrincipalKind, type Role, type ScopeRef } from '@governance/contracts';
 import { ChangeManagement, Governance } from '@governance/core';
@@ -119,4 +120,4 @@ export function runAdmin(argv: readonly string[], out: (s: string) => void = con
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) process.exit(runAdmin(process.argv.slice(2)));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(runAdmin(process.argv.slice(2)));

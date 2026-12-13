@@ -9,8 +9,8 @@ import type {
   GovernanceRepository,
   PublicationObserver,
   WorkspaceState,
-} from '../change-management/application/ports.js';
-import type { SchemaValidator } from '../definition/domain/definitions.js';
+} from '../change-management/index.js';
+import type { SchemaValidator } from '../definition/index.js';
 import { GovernanceError } from '../shared/result.js';
 
 const clone = <T>(x: T): T => structuredClone(x);
