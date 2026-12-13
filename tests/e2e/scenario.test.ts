@@ -3,17 +3,16 @@
 // assertion, so a run reports all deviations. The build is refreshed by tests/global-setup.ts.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, expect, test } from 'vitest';
+import { afterAll, beforeAll, expect, test } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const GOV = join(import.meta.dirname, '..', '..');
-const W = mkdtempSync(join(tmpdir(), 'gov-scenario-'));
-const DB = join(W, 'gov.db'), REPO = join(W, 'expense');
-let PORT = 0;
+let W = '';
+let DB = '';
+let REPO = '';
 let BASE = '';
 const notes: string[] = [];
 const note = (...x: unknown[]) => notes.push(x.join(' '));
@@ -21,7 +20,7 @@ let checks = 0;
 const check = (name: string, ok: boolean, info = '') => (checks++, expect.soft(ok, `${name}${info ? ` — ${info}` : ''}`).toBe(true));
 const section = (t: string) => note(`=== ${t}`);
 const node = ['--disable-warning=ExperimentalWarning'];
-const admin = (...a: string[]) => execFileSync('node', [...node, join(GOV, 'apps/backend/dist/admin-cli.js'), ...a, '--db', DB], { encoding: 'utf8' }).trim();
+const admin = (...a: string[]) => execFileSync(process.execPath, [...node, join(GOV, 'apps/backend/dist/admin-cli.js'), ...a, '--db', DB], { encoding: 'utf8' }).trim();
 const git = (...a: string[]) => execFileSync('git', ['-C', REPO, ...a], { encoding: 'utf8' }).trim();
 const commit = (files: Record<string, string>, msg: string) => {
   for (const [p, c] of Object.entries(files)) {
@@ -40,8 +39,9 @@ async function http(who: string | null, method: string, path: string, body?: unk
   return { status: r.status, body: await r.json().catch(() => null) };
 }
 async function mcp(who: string) {
-  const t = new StdioClientTransport({ command: 'node', args: [join(GOV, 'apps/mcp/dist/main.js')], env: { PATH: process.env.PATH ?? '', GOVERNANCE_URL: BASE, GOVERNANCE_TOKEN: tokens[who]! }, stderr: 'pipe' });
+  const t = new StdioClientTransport({ command: process.execPath, args: [join(GOV, 'apps/mcp/dist/main.js')], env: { PATH: process.env.PATH ?? '', GOVERNANCE_URL: BASE, GOVERNANCE_TOKEN: tokens[who]! }, stderr: 'pipe' });
   const c = new Client({ name: who, version: '1' });
+  clients.push(c);
   await c.connect(t);
   const call = async (name: string, args: Record<string, unknown> = {}): Promise<{ err: boolean; v: Json }> => {
     const r = (await c.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
@@ -49,18 +49,24 @@ async function mcp(who: string) {
   };
   return { c, call };
 }
-const freePort = () => new Promise<number>((resolve) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); }); });
 let backend: ChildProcess | undefined;
 const clients: Client[] = [];
+beforeAll(() => {
+  W = mkdtempSync(join(tmpdir(), 'gov-scenario-'));
+  DB = join(W, 'gov.db');
+  REPO = join(W, 'expense');
+});
 afterAll(async () => {
   for (const c of clients) await c.close().catch(() => {});
-  backend?.kill('SIGTERM');
-  rmSync(W, { recursive: true, force: true });
+  if (backend && backend.exitCode === null) {
+    const exited = new Promise((r) => backend!.once('exit', r));
+    backend.kill('SIGTERM');
+    await exited;
+  }
+  if (W) rmSync(W, { recursive: true, force: true });
 });
 
 test('operational scenario S1–S11 over the built backend, MCP over stdio and the admin CLI', async () => {
-PORT = await freePort();
-BASE = `http://127.0.0.1:${PORT}`;
 // ── Setup: sample expense system ─────────────────────────────────────────────
 const MODEL = `context Expense "経費精算" {
   id ClaimId: UUID
@@ -88,15 +94,17 @@ admin('principal-add', '--id', 'ci', '--kind', 'service', '--roles', 'verifier')
 for (const id of ['bob', 'dev-agent', 'review-agent', 'ci']) tokens[id] = admin('token', '--id', id);
 for (const c of ['build', 'unit-tests', 'model-based-tests', 'property-tests']) admin('verifier-assign', '--check', c, '--id', 'ci');
 admin('repo-add', '--id', 'expense', '--path', REPO, '--model-root', '.', '--rule', 'src/expense/**=dt:context:Expense');
-backend = spawn('node', [...node, join(GOV, 'apps/backend/dist/main.js')], { env: { ...process.env, GOVERNANCE_DB: DB, GOVERNANCE_PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] });
+backend = spawn(process.execPath, [...node, join(GOV, 'apps/backend/dist/main.js')], { env: { PATH: process.env.PATH ?? '', GOVERNANCE_DB: DB, GOVERNANCE_PORT: '0', GOVERNANCE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
 let blog = '';
 backend.stdout!.on('data', (d) => (blog += d));
 backend.stderr!.on('data', (d) => (blog += d));
-for (let i = 0; i < 50 && !blog.includes('governance backend on'); i++) await new Promise((r) => setTimeout(r, 100));
-if (!blog.includes('governance backend on')) throw new Error(`backend did not start: ${blog}`);
+for (let i = 0; i < 150 && !blog.includes('governance backend on'); i++) await new Promise((r) => setTimeout(r, 100));
+const started = /governance backend on (http:\/\/127\.0\.0\.1:\d+)/.exec(blog);
+if (!started) throw new Error(`backend did not start: ${blog}`);
+BASE = started[1]!;
 
-const dev = await mcp('dev-agent'), rev = await mcp('review-agent');
-clients.push(dev.c, rev.c);
+const dev = await mcp('dev-agent');
+const rev = await mcp('review-agent');
   // ── S1 ───────────────────────────────────────────────────────────────────
   section('S1 エージェントがMCPで方針を確認し、コード＋モデル変更を提案→独立レビュー→CI証跡→認可→マージ観測→Committed');
   const tools = (await dev.c.listTools()).tools.map((t) => t.name);
@@ -107,7 +115,7 @@ clients.push(dev.c, rev.c);
   const eff = (await dev.call('get_effective_policy', { scope: { provider: 'dt', namespace: 'context', externalId: 'Expense' }, target: 'implementation', operation: 'update', impact: 'unknown' })).v.effective;
   check('実装変更の実効ポリシー = ai_review + build/unit-tests', eff.changeAuthority === 'ai_review' && eff.checks.join() === 'build,unit-tests', JSON.stringify({ a: eff.changeAuthority, c: eff.checks }));
   git('checkout', '-q', '-b', 'feat/limit');
-  const c1 = commit({ 'src/expense/claim.ts': 'export const LIMIT = 100000;\nexport const pay = () => {};\n', 'src/expense/claim.test.ts': 'export {};\n', 'model/expense.dt': MODEL.replace('/// x', '') .replace('invariant positive "金額は正" { amount > 0 }', 'invariant positive "金額は正" { amount > 0 }\n    invariant capped "上限以下" { amount <= 100000 }') }, 'cap claims');
+  const c1 = commit({ 'src/expense/claim.ts': 'export const LIMIT = 100000;\nexport const pay = () => {};\n', 'src/expense/claim.test.ts': 'export {};\n', 'model/expense.dt': MODEL.replace('invariant positive "金額は正" { amount > 0 }', 'invariant positive "金額は正" { amount > 0 }\n    invariant capped "上限以下" { amount <= 100000 }') }, 'cap claims');
   git('checkout', '-q', 'main');
   const p1 = await dev.call('propose_change', { title: '経費申請に上限を設ける', intent: '不正な高額申請の防止', items: [], external: [{ repository: 'expense', base: c0, candidate: c1 }] });
   const cs1 = p1.v.id;
@@ -266,7 +274,7 @@ clients.push(dev.c, rev.c);
   await dev.call('authorize_change', { changeSetId: cs10 });
   await dev.call('start_publication', { changeSetId: cs10 });
   commit({ 'README.md': 'another hotfix\n' }, 'main moved');
-  execFileSync('git', ['-C', REPO, 'merge', '-q', '--squash', 'feat/squash']);
+  execFileSync('git', ['-C', REPO, 'merge', '-q', '--squash', 'feat/squash'], { stdio: 'ignore' });
   commit({}, 'squashed feature');
   const o10 = (await dev.call('observe_publication', { changeSetId: cs10 })).v;
   check('移動後の squash は証明できず PublicationIncomplete', o10.state === 'PublicationIncomplete' && o10.observations[0].via === null);
