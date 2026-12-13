@@ -151,7 +151,7 @@ export async function evaluate(
   blockers.push(...definitionIntegrity(candidate.definitions, (k) => after.snapshot.nodes.has(k), deps.validator).map((p) => `candidate definitions: ${p}`));
 
   const changes = [...candidate.changes, ...external.changes];
-  if (!changes.length) blockers.push('the change set changes nothing');
+  if (!changes.length && !blockers.length) blockers.push('the change set changes nothing');
   const assessed: AssessedWithPolicy[] = changes.map((change) => ({ change, effective: effectiveFor(change, beforeWorld, afterWorld) }));
 
   // Definition-specific consequences of the effective policy: existence and representation.
