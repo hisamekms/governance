@@ -7,6 +7,7 @@ import type {
   CompletionReport,
   EvidenceRequest,
   ExternalCandidate,
+  Observation,
   ProposeChangeRequest,
   ReviseChangeRequest,
   Role,
@@ -50,6 +51,9 @@ const branded = <T>(r: { ok: true; value: T } | { ok: false }, what: string): T 
   if (!r.ok) throw new GovernanceError('invalid', `invalid ${what}`);
   return r.value;
 };
+
+const toModelObservations = (raw: readonly Observation[]) =>
+  raw.map((o) => ({ target: o.target, observed: o.observed === null ? undefined : branded(makeRevision(o.observed), 'revision') }));
 
 export class ChangeSetService {
   constructor(private readonly deps: ApplicationDeps) {}
@@ -253,8 +257,8 @@ export class ChangeSetService {
     const a = r.aggregate;
     if (a.state !== 'Publishing' && a.state !== 'PublicationIncomplete')
       throw new GovernanceError('conflict', `nothing is being published in state ${a.state}`);
-    const raw = await this.deps.observer.observe(a.targets.map((t) => t.target));
-    const observations = raw.map((o) => ({ target: o.target, observed: o.observed === null ? undefined : branded(makeRevision(o.observed), 'revision') }));
+    const raw = await this.observe(r);
+    const observations = toModelObservations(raw);
     if (CM.allPublished(a.targets, observations)) {
       const ws = this.deps.repo.loadWorkspace();
       const confirmed = anyState.confirmPublication(a, { observations, currentGovernanceRevision: ws.revision });
@@ -269,20 +273,46 @@ export class ChangeSetService {
       return this.view(this.save(r, agg, { note: reason }, actor, 'require-recovery', { reason, observations: raw }));
     }
     const base = new Map(r.external.map((e) => [e.repository, e.base]));
-    const moved = raw.some((o) => o.observed !== null && o.observed !== base.get(o.target));
+    const moved = raw.some((o) => o.head !== null && o.head !== base.get(o.target));
     if (!moved && a.state === 'Publishing') return this.view(r);
     const agg = aggregateOf(unwrap(anyState.reportIncomplete(a, { observations }), 'report incomplete'));
     return this.view(this.save(r, agg, { note: 'publication incomplete', observations: raw }, actor, 'publication-incomplete', { observations: raw }));
   }
 
+  private observe(r: ChangeSetRecord): Promise<Observation[]> {
+    const base = new Map(r.external.map((e) => [e.repository, e.base]));
+    const targets = 'targets' in r.aggregate ? r.aggregate.targets : [];
+    return this.deps.observer.observe(targets.map((t) => ({ target: t.target, expected: t.expected, base: base.get(t.target) ?? null })));
+  }
+
+  private requireHumanAdmin(actor: Actor, what: string) {
+    if (actor.kind !== 'human' || !actor.roles.includes('administrator')) throw new GovernanceError('forbidden', `${what} needs a human administrator`);
+  }
+
+  /** A human administrator stops waiting for a publication Governance cannot prove, and takes it into recovery. */
+  requireRecovery(actor: Actor, id: string, reason: string): ChangeSetView {
+    this.requireHumanAdmin(actor, 'requiring recovery');
+    const r = this.load(id);
+    const agg = aggregateOf(unwrap(anyState.requireRecovery(r.aggregate, { reason }), 'require recovery'));
+    return this.view(this.save(r, agg, { note: reason }, actor, 'require-recovery', { reason }));
+  }
+
+  /** A human administrator gives up a publication that cannot be proven; nothing of it is committed. */
+  abandon(actor: Actor, id: string, reason: string): ChangeSetView {
+    this.requireHumanAdmin(actor, 'abandoning a publication');
+    const r = this.load(id);
+    const agg = aggregateOf(unwrap(anyState.abandon(r.aggregate, { reason }), 'abandon'));
+    return this.view(this.save(r, agg, { note: reason }, actor, 'abandon', { reason }));
+  }
+
   /** A human administrator, having reconciled the targets, confirms them; Governance items are applied if they still apply. */
   async recover(actor: Actor, id: string): Promise<ChangeSetView> {
-    if (actor.kind !== 'human' || !actor.roles.includes('administrator')) throw new GovernanceError('forbidden', 'recovery needs a human administrator');
+    this.requireHumanAdmin(actor, 'recovery');
     const r = this.load(id);
     const a = r.aggregate;
     if (a.state !== 'RecoveryRequired') throw new GovernanceError('conflict', `no recovery is required in state ${a.state}`);
-    const raw = await this.deps.observer.observe(a.targets.map((t) => t.target));
-    const observations = raw.map((o) => ({ target: o.target, observed: o.observed === null ? undefined : branded(makeRevision(o.observed), 'revision') }));
+    const raw = await this.observe(r);
+    const observations = toModelObservations(raw);
     const agg = aggregateOf(unwrap(anyState.recover(a, { observations }), 'recover'));
     const ws = this.deps.repo.loadWorkspace();
     const candidate = applyItems(ws, r.items, this.deps.validator);
@@ -344,7 +374,7 @@ export class ChangeSetService {
       evaluation,
       approvals: approvals.map((x, i) => ({ approver: x.approver, approverKind: x.approverKind.toLowerCase() as 'human', role: roleFromModel(x.role), fingerprint: x.fingerprint, at: r.approvalTimes[i] ?? '' })),
       evidence: evidence.map((x, i) => ({ verifier: x.verifier, check: x.check, fingerprint: x.fingerprint, passed: x.passed, detail: r.evidenceDetails[i]?.detail ?? '', at: r.evidenceDetails[i]?.at ?? '' })),
-      observations: [...(r.observations ?? [])],
+      observations: (r.observations ?? []).map((o) => ({ target: o.target, observed: o.observed, head: o.head ?? o.observed, via: o.via ?? null })),
       ...(r.note ? { note: r.note } : {}),
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,

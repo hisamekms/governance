@@ -198,6 +198,9 @@ async function viewChangeSet(id) {
     btn('認可', () => act(() => api('POST', path('authorize')), '認可しました')),
     ev && ev.targets.length > 0 ? btn('反映開始', () => act(() => api('POST', path('publication/start')), '反映を開始しました'), 'secondary') : null,
     ev && ev.targets.length > 0 ? btn('反映を観測', () => act(() => api('POST', path('publication/observe')), '観測しました'), 'secondary') : null,
+    ['Publishing', 'PublicationIncomplete'].includes(cs.state) && myRoles.includes('administrator') ? btn('回復へ移行', () => { const reason = prompt('理由（反映を証明できない事情）'); if (reason) act(() => api('POST', path('recovery/require'), { reason }), '回復待ちにしました'); }, 'danger') : null,
+    cs.state === 'RecoveryRequired' && myRoles.includes('administrator') ? btn('回復を確定', () => act(() => api('POST', path('recover')), '確定しました'), 'secondary') : null,
+    cs.state === 'RecoveryRequired' && myRoles.includes('administrator') ? btn('反映を放棄', () => { const reason = prompt('放棄の理由'); if (reason) act(() => api('POST', path('abandon'), { reason }), '放棄しました'); }, 'danger') : null,
     btn('却下', () => { const reason = prompt('却下理由'); if (reason) act(() => api('POST', path('reject'), { reason }), '却下しました'); }, 'danger'),
     btn('取消', () => act(() => api('POST', path('cancel')), '取り消しました'), 'danger'));
   const history = await api('GET', `/api/history?changeSet=${encodeURIComponent(id)}`);
@@ -222,6 +225,8 @@ async function viewChangeSet(id) {
     pre(cs.approvals),
     h('h2', {}, '証跡'),
     pre(cs.evidence),
+    cs.observations.length ? [h('h2', {}, '反映の観測'), h('table', {}, h('tr', {}, ['target', 'head', 'proof'].map((x) => h('th', {}, x))),
+      cs.observations.map((o) => h('tr', {}, h('td', {}, o.target), h('td', {}, h('code', {}, o.head ?? '—')), h('td', {}, o.via ? tag(o.via, 'ok') : tag('not proven', 'warn')))))] : null,
     h('h2', {}, '項目'),
     pre({ items: cs.items, external: cs.external }),
     h('h2', {}, '履歴'),

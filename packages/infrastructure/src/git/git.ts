@@ -57,6 +57,32 @@ export class GitRepository {
     }
   }
 
+  /** The tree id of a commit. */
+  async tree(sha: string): Promise<string> {
+    if (!SHA.test(sha)) throw new Error('invalid commit id');
+    return (await this.git(['rev-parse', `${sha}^{tree}`])).trim();
+  }
+
+  /** Commits on the first-parent path from `head` back to (excluding) `base`, newest first, with their parents. */
+  async firstParentPath(base: string, head: string, limit = 2000): Promise<{ sha: string; parents: string[] }[]> {
+    if (!SHA.test(base) || !SHA.test(head)) throw new Error('invalid commit id');
+    const out = await this.git(['rev-list', '--first-parent', '--parents', `--max-count=${limit}`, `${base}..${head}`]);
+    return out.split('\n').filter(Boolean).map((l) => {
+      const [sha, ...parents] = l.trim().split(' ');
+      return { sha: sha!, parents };
+    });
+  }
+
+  /** The tree a clean three-way merge of two commits produces, or null when it conflicts. */
+  async mergeTree(ours: string, theirs: string): Promise<string | null> {
+    if (!SHA.test(ours) || !SHA.test(theirs)) throw new Error('invalid commit id');
+    try {
+      return (await this.git(['merge-tree', '--write-tree', '--no-messages', ours, theirs])).split('\n')[0]!.trim();
+    } catch {
+      return null; // exit status 1: conflicts
+    }
+  }
+
   async diff(base: string, candidate: string): Promise<FileChange[]> {
     if (!SHA.test(base) || !SHA.test(candidate)) throw new Error('invalid commit id');
     const out = await this.git(['diff', '--name-status', '-M', '-z', '--no-ext-diff', base, candidate]);

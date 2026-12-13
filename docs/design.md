@@ -57,7 +57,12 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - **評価**: 信頼された差分（Governance 自身のストア、または Git から自分で取った差分 + `dt show`）から AssessedChange を作り、変更ごとに before/after の実効ポリシーの join を適用する。policy と実装を同じ ChangeSet で変えても旧制約は残る。
 - **fingerprint** = sha256(canonical JSON of 内容, 外部 base/candidate, governance revision, Schema バージョン, 評価結果, 義務, ブロッカー, 反映先)。承認・証跡はこれに束縛され、再評価・改訂で引き継がない。
 - **認可**時に完全に再評価し、fingerprint か governance revision が変わっていれば Stale。
-- **反映**: 外部対象はリポジトリ ref の head を観測し、全対象が candidate に一致したときだけ Committed。一部のみは PublicationIncomplete、想定外の head は RecoveryRequired（人間の管理者のみ回復可）。分散トランザクションは使わない。内部のみの変更は SQLite の 1 トランザクション（OCC: ChangeSet version と workspace revision）で現在状態と履歴を書く。
+- **反映**: Governance がリポジトリ自身から反映を証明する（`infrastructure/src/git/discovery.ts` の `observe`）。監視 ref の base 以降の first-parent 履歴に、次のいずれかがあれば証明済み:
+  - `exact`: candidate そのもの（fast-forward。上に後続コミットがあってもよい）
+  - `merge`: candidate を取り込んだマージコミットで、その tree が `git merge-tree` によるクリーンなマージ結果と一致する（マージで未レビューの編集を混ぜていない）
+  - `tree`: tree が candidate と一致するコミット（base が動いていない状態での squash・rebase）
+  証明できない場合（main が動いた後の squash、編集入りのマージ等）は Committed にしない。全対象が証明されたら Committed、一部だけ動いた場合は PublicationIncomplete。Governance 状態が評価後に変わっていれば RecoveryRequired。
+- 証明できない反映は、人間の管理者が RecoveryRequired に移し、証明できる状態に整えて回復（Committed）するか、放棄（Cancelled。何も確定しない。main 上の実際の内容は新しい ChangeSet で統治し直す）する。分散トランザクションは使わない。内部のみの変更は SQLite の 1 トランザクション（OCC: ChangeSet version と workspace revision）で現在状態と履歴を書く。
 - 改訂（revise）は Draft / Evaluated / Stale から Draft に戻し、評価・承認・証跡を捨てる。
 
 ## 6. 義務と変更権限
@@ -104,4 +109,5 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - 管理者が 1 人だけだと、その人が提案した Policy 変更は自己承認できない（設計どおり）。2 人目の人間の管理者を管理 CLI で追加する。
 - Policy・Binding のライフサイクル自体は DomainTrail で未モデル化（ChangeSet のみモデル化）。
 - 承認・反映の観測はポーリング（`observe_publication`）。Webhook はない。
+- main が動いた後の squash マージは内容の同一性を機械的に証明できないため、人間の管理者の回復か放棄が必要。
 - `node:sqlite` は Node 22 で実験的機能。

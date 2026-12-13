@@ -171,6 +171,11 @@ context ChangeManagement {
       requires allObserved "全反映先が期待 Revision" { allPublished(targets, observations) } else PublicationMismatch
       emits ChangeSetCommitted
 
+    /// 反映を証明できないまま、管理者が反映をあきらめた。認可済みの内容は確定せず、main 上の実際の状態は新しい ChangeSet で統治し直す。
+    command abandon(reason: String) "反映を放棄する"
+      RecoveryRequired -> Cancelled
+      emits PublicationAbandoned
+
     /// 評価後に Governance Revision または基準 Revision が変わった。
     command markStale() "陳腐化を記録する"
       Evaluated | Authorized -> Stale
@@ -230,6 +235,10 @@ context ChangeManagement {
   }
   event ChangeSetCancelled "取消" {
     changeSetId: ChangeSetId
+  }
+  event PublicationAbandoned "反映放棄" {
+    changeSetId: ChangeSetId
+    reason: String
   }
 
   error InvalidEvaluation

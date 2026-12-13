@@ -287,7 +287,20 @@ export const EvidenceRecord = Strict({
 });
 export type EvidenceRecord = Static<typeof EvidenceRecord>;
 export const PublicationTarget = Strict({ target: Type.String(), expected: Type.String() });
-export const Observation = Strict({ target: Type.String(), observed: Type.Union([Type.String(), Type.Null()]) });
+export const PUBLICATION_PROOFS = ['exact', 'merge', 'tree'] as const;
+/**
+ * Where a publication target was found. `observed` is the candidate when Governance proved the watched ref contains
+ * exactly the reviewed content (`via`): the head is the candidate (`exact`), a first-parent commit is a clean merge of
+ * the candidate (`merge`), or a first-parent commit since the base has the candidate's tree (`tree`, squash/rebase).
+ * Otherwise `observed` is the head itself and `via` is null.
+ */
+export const Observation = Strict({
+  target: Type.String(),
+  observed: Type.Union([Type.String(), Type.Null()]),
+  head: Type.Union([Type.String(), Type.Null()]),
+  via: Type.Union([Enum(PUBLICATION_PROOFS), Type.Null()]),
+});
+export type Observation = Static<typeof Observation>;
 export const Evaluation = Strict({
   fingerprint: Type.String(),
   governanceRevision: Type.Integer({ minimum: 0 }),

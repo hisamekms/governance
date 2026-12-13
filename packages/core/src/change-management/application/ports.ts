@@ -1,6 +1,7 @@
 // Ports of the application layer. Adapters live in packages/infrastructure; the application depends only on these.
 import type {
   AssessedChange,
+  Observation,
   ChangeItem,
   Evaluation,
   ExternalCandidate,
@@ -42,7 +43,7 @@ export interface ChangeSetRecord {
   readonly evaluation: (Evaluation & { readonly scopes: { readonly before: readonly ScopeNode[]; readonly after: readonly ScopeNode[] } }) | null;
   readonly approvalTimes: readonly string[];
   readonly evidenceDetails: readonly { readonly detail: string; readonly at: string }[];
-  readonly observations?: readonly { readonly target: string; readonly observed: string | null }[];
+  readonly observations?: readonly Observation[];
   readonly note?: string;
   readonly version: number;
   readonly createdAt: string;
@@ -102,7 +103,8 @@ export interface ChangeDiscovery {
 
 /** Reads where each publication target actually is, from the source of truth (not from the caller). */
 export interface PublicationObserver {
-  observe(targets: readonly string[]): Promise<{ target: string; observed: string | null }[]>;
+  /** For each target, whether the watched ref now contains exactly `expected` as reviewed on top of `base`. */
+  observe(targets: readonly { target: string; expected: string; base: string | null }[]): Promise<Observation[]>;
 }
 
 /** A verifier Governance runs itself (e.g. `dt check` on the candidate model). Separate from representation providers. */

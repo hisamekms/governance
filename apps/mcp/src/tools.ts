@@ -5,6 +5,7 @@ import {
   EffectivePolicyQuery,
   EvidenceRequest,
   ProposeChangeRequest,
+  RejectRequest,
   ReviseChangeRequest,
   ScopeRef,
   scopeKey,
@@ -152,5 +153,17 @@ export const TOOLS: readonly ToolDef[] = [
     description: 'Let Governance read the targets itself; commits only when every target is at its candidate revision.',
     inputSchema: obj({ changeSetId }, ['changeSetId']),
     call: (a, api) => api.post(`/api/change-sets/${id(a)}/publication/observe`),
+  },
+  {
+    name: 'cancel_change',
+    description: 'Withdraw your own change set (Draft, Evaluated, Stale or Authorized). Nothing of it is applied.',
+    inputSchema: obj({ changeSetId }, ['changeSetId']),
+    call: (a, api) => api.post(`/api/change-sets/${id(a)}/cancel`),
+  },
+  {
+    name: 'reject_change',
+    description: "Reject someone else's evaluated change set, with a reason (reviewers and owners).",
+    inputSchema: withId(RejectRequest),
+    call: (a, api) => api.post(`/api/change-sets/${id(a)}/reject`, strip(a)),
   },
 ];

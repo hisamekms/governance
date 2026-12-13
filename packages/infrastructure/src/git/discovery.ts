@@ -3,7 +3,7 @@
 // here. Rename detection of model elements is not attempted: a renamed aggregate is a deletion and a creation, and
 // the policies bound to the old scope must be carried over explicitly (scope.migrate) or the evaluation is blocked.
 import { posix } from 'node:path';
-import type { AssessedChange, ExternalCandidate, ScopeNode, ScopeRef } from '@governance/contracts';
+import type { AssessedChange, ExternalCandidate, Observation, ScopeNode, ScopeRef } from '@governance/contracts';
 import { scopeKey } from '@governance/contracts';
 import type { ChangeManagement } from '@governance/core';
 import { GitRepository, globToRegExp, type FileChange } from './git.js';
@@ -85,8 +85,32 @@ export class GitChangeDiscovery implements ChangeManagement.ChangeDiscovery, Cha
     return dedupe(out);
   }
 
-  async observe(targets: readonly string[]): Promise<{ target: string; observed: string | null }[]> {
-    return Promise.all(targets.map(async (target) => ({ target, observed: (await this.repo(target)?.git.head()) ?? null })));
+  /**
+   * Proves publication from the repository itself. Content is accepted as published only when the watched ref's
+   * first-parent history since the base holds exactly the reviewed content: the candidate itself (fast-forward),
+   * a merge of the candidate whose tree is the clean merge result (no unreviewed edits in the merge), or a commit
+   * whose tree equals the candidate's (squash or rebase onto an unchanged base). Anything else is not proven.
+   */
+  async observe(targets: readonly { target: string; expected: string; base: string | null }[]): Promise<Observation[]> {
+    return Promise.all(targets.map(async ({ target, expected, base }): Promise<Observation> => {
+      const git = this.repo(target)?.git;
+      const head = (await git?.head()) ?? null;
+      if (!git || !head) return { target, observed: head, head, via: null };
+      if (head === expected) return { target, observed: expected, head, via: 'exact' };
+      if (!base || !(await git.hasCommit(expected)) || !(await git.isAncestor(base, head))) return { target, observed: head, head, via: null };
+      const path = await git.firstParentPath(base, head);
+      if (path.some((c) => c.sha === expected)) return { target, observed: expected, head, via: 'exact' };
+      const expectedTree = await git.tree(expected);
+      for (const c of path) {
+        const [first, ...merged] = c.parents;
+        if (first && merged.includes(expected) && merged.length === 1) {
+          const clean = await git.mergeTree(first, expected);
+          if (clean && clean === (await git.tree(c.sha))) return { target, observed: expected, head, via: 'merge' };
+        }
+      }
+      for (const c of path) if ((await git.tree(c.sha)) === expectedTree) return { target, observed: expected, head, via: 'tree' };
+      return { target, observed: head, head, via: null };
+    }));
   }
 
   async assess(candidates: readonly ExternalCandidate[]) {

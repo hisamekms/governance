@@ -109,6 +109,8 @@ function routes(app: App): Route[] {
   add('POST', '/api/change-sets/:id/publication/start', ({ actor, params }) => app.changeSets.beginPublication(actor, params[0]!));
   add('POST', '/api/change-sets/:id/publication/observe', ({ actor, params }) => app.changeSets.observePublication(actor, params[0]!));
   add('POST', '/api/change-sets/:id/recover', ({ actor, params }) => app.changeSets.recover(actor, params[0]!));
+  add('POST', '/api/change-sets/:id/recovery/require', async ({ actor, params, body }) => app.changeSets.requireRecovery(actor, params[0]!, parseBody<{ reason: string }>(RejectRequest, await body()).reason));
+  add('POST', '/api/change-sets/:id/abandon', async ({ actor, params, body }) => app.changeSets.abandon(actor, params[0]!, parseBody<{ reason: string }>(RejectRequest, await body()).reason));
   return r;
 }
 

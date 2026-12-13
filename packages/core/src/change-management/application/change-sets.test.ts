@@ -237,4 +237,28 @@ describe('publication', () => {
     await expect(svc.recover(adminAgent, id)).rejects.toThrow(/human administrator/);
     expect((await svc.recover(admin, id)).state).toBe('Committed');
   });
+
+  test('a publication proven by merge (not the exact head) commits', async () => {
+    const id = await authorizedExternal();
+    deps.discovery.heads.set('app', sha('c')); // a merge commit, not the candidate itself
+    deps.discovery.merged.set('app', new Set([sha('b')]));
+    deps.discovery.heads.set('lib', sha('2'));
+    const r = await svc.observePublication(agent, id);
+    expect(r.state).toBe('Committed');
+    expect(r.observations.find((o) => o.target === 'app')).toMatchObject({ observed: sha('b'), head: sha('c'), via: 'merge' });
+  });
+
+  test('an unprovable publication is taken into recovery and abandoned only by a human administrator', async () => {
+    const id = await authorizedExternal();
+    deps.discovery.heads.set('app', sha('d')); // moved, but the reviewed content cannot be found there
+    expect((await svc.observePublication(agent, id)).state).toBe('PublicationIncomplete');
+    expect(() => svc.requireRecovery(agent, id, 'squashed on a moved main')).toThrow(/human administrator/);
+    expect(() => svc.requireRecovery(adminAgent, id, 'squashed on a moved main')).toThrow(/human administrator/);
+    expect(svc.requireRecovery(admin, id, 'squashed on a moved main').state).toBe('RecoveryRequired');
+    await expect(svc.recover(admin, id)).rejects.toThrow(/PublicationMismatch/);
+    expect(() => svc.abandon(agent, id, 'x')).toThrow(/human administrator/);
+    const r = svc.abandon(admin, id, 'content differs from the review; re-propose what is on main');
+    expect(r.state).toBe('Cancelled');
+    expect(deps.repo.loadWorkspace().definitions.definitions.has('lat.pub')).toBe(false);
+  });
 });

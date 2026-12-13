@@ -130,6 +130,11 @@ export const changeSetCommands: CM.ChangeSetCommands = {
       }),
   }),
 
+  abandon: CM.decideAbandonChangeSet({
+    RecoveryRequired: (cs, { reason }) =>
+      ok({ Cancelled: { set: {}, events: { 'ChangeManagement.PublicationAbandoned': { type: 'ChangeManagement.PublicationAbandoned', changeSetId: cs.id, reason } } } }),
+  }),
+
   cancel: CM.decideCancelChangeSet({
     Draft: (cs) => ok({ Cancelled: { set: {}, events: { 'ChangeManagement.ChangeSetCancelled': cancelledEvent(cs) } } }),
     Evaluated: (cs) => ok({ Cancelled: { set: {}, events: { 'ChangeManagement.ChangeSetCancelled': cancelledEvent(cs) } } }),
