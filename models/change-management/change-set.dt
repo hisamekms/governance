@@ -90,9 +90,9 @@ context ChangeManagement {
       changes id = id, proposer = proposer, contentDigest = contentDigest
       emits ChangeSetProposed
 
-    /// 下書きの内容を変更する。
+    /// 内容を変更する。評価済み・陳腐化した変更も下書きに戻り、評価・承認・証跡はすべて捨てられる。
     command revise(contentDigest: Fingerprint) "内容を変更する"
-      Draft -> Draft
+      Draft | Evaluated | Stale -> Draft
       changes contentDigest = contentDigest
 
     /// 信頼された差分取得と Policy Resolution の結果を固定する。以前の承認・証跡は引き継がない。

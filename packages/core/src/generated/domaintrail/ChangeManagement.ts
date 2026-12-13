@@ -454,15 +454,15 @@ export interface ReviseChangeSetParams {
 }
 
 /**
- * ChangeSet.revise (Draft -> Draft)
+ * ChangeSet.revise (Draft | Evaluated | Stale -> Draft)
  * 内容を変更する
- * 下書きの内容を変更する。
+ * 内容を変更する。評価済み・陳腐化した変更も下書きに戻り、評価・承認・証跡はすべて捨てられる。
  * @changes contentDigest
  * @emits nothing
  * @see models/change-management/change-set.dt:94
  */
 export type ReviseChangeSetCommand = (
-    changeSet: DraftChangeSet,
+    changeSet: DraftChangeSet | EvaluatedChangeSet | StaleChangeSet,
     params: ReviseChangeSetParams,
 ) => Result<{
     readonly Draft: {
@@ -476,11 +476,27 @@ export type ReviseChangeSetCommand = (
  * Each outcome gives the fields of `set`; the generated bound constructor supplies the aggregate shape, targets, availability, and contract checks.
  * @changes contentDigest
  * Draft -> Draft — set: contentDigest; carried over: id, proposer
+ * Evaluated -> Draft — set: contentDigest; carried over: id, proposer; dropped: fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence
+ * Stale -> Draft — set: contentDigest; carried over: id, proposer
  * @see models/change-management/change-set.dt:94
  */
 export type ReviseChangeSetDecision = {
     /** @emits nothing */
     readonly Draft: (changeSet: DraftChangeSet, params: ReviseChangeSetParams) => Result<{
+        readonly Draft: {
+            readonly set: { readonly contentDigest: Fingerprint };
+            readonly events: NoEvents;
+        };
+    }, never>;
+    /** @emits nothing */
+    readonly Evaluated: (changeSet: EvaluatedChangeSet, params: ReviseChangeSetParams) => Result<{
+        readonly Draft: {
+            readonly set: { readonly contentDigest: Fingerprint };
+            readonly events: NoEvents;
+        };
+    }, never>;
+    /** @emits nothing */
+    readonly Stale: (changeSet: StaleChangeSet, params: ReviseChangeSetParams) => Result<{
         readonly Draft: {
             readonly set: { readonly contentDigest: Fingerprint };
             readonly events: NoEvents;
@@ -493,8 +509,18 @@ export type ReviseChangeSetDecision = {
  * The generated bound command constructor runs this check automatically after the handler and choice check.
  * @see models/change-management/change-set.dt:94
  */
-export function checkReviseChangeSetEnsures(changeSet: DraftChangeSet, params: ReviseChangeSetParams, value: SuccessOf<ReviseChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:revise.changes.contentDigest' | 'ChangeManagement.ChangeSet:revise->Draft.unchanged.id' | 'ChangeManagement.ChangeSet:revise->Draft.unchanged.proposer'> | undefined {
+export function checkReviseChangeSetEnsures(changeSet: DraftChangeSet | EvaluatedChangeSet | StaleChangeSet, params: ReviseChangeSetParams, value: SuccessOf<ReviseChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:revise.changes.contentDigest' | 'ChangeManagement.ChangeSet:revise->Draft.unchanged.id' | 'ChangeManagement.ChangeSet:revise->Draft.unchanged.proposer'> | undefined {
     if ('Draft' in value && value.Draft !== undefined && changeSet.state === 'Draft') {
+        if (value.Draft.aggregate.contentDigest !== params.contentDigest) return { id: 'ChangeManagement.ChangeSet:revise.changes.contentDigest', outcome: 'Draft', kind: 'changes', field: 'contentDigest', source: 'contentDigest = contentDigest' };
+        if (value.Draft.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:revise->Draft.unchanged.id', outcome: 'Draft', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
+        if (value.Draft.aggregate.proposer !== changeSet.proposer) return { id: 'ChangeManagement.ChangeSet:revise->Draft.unchanged.proposer', outcome: 'Draft', kind: 'unchanged', field: 'proposer', source: 'after.proposer == before.proposer' };
+    }
+    if ('Draft' in value && value.Draft !== undefined && changeSet.state === 'Evaluated') {
+        if (value.Draft.aggregate.contentDigest !== params.contentDigest) return { id: 'ChangeManagement.ChangeSet:revise.changes.contentDigest', outcome: 'Draft', kind: 'changes', field: 'contentDigest', source: 'contentDigest = contentDigest' };
+        if (value.Draft.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:revise->Draft.unchanged.id', outcome: 'Draft', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
+        if (value.Draft.aggregate.proposer !== changeSet.proposer) return { id: 'ChangeManagement.ChangeSet:revise->Draft.unchanged.proposer', outcome: 'Draft', kind: 'unchanged', field: 'proposer', source: 'after.proposer == before.proposer' };
+    }
+    if ('Draft' in value && value.Draft !== undefined && changeSet.state === 'Stale') {
         if (value.Draft.aggregate.contentDigest !== params.contentDigest) return { id: 'ChangeManagement.ChangeSet:revise.changes.contentDigest', outcome: 'Draft', kind: 'changes', field: 'contentDigest', source: 'contentDigest = contentDigest' };
         if (value.Draft.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:revise->Draft.unchanged.id', outcome: 'Draft', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
         if (value.Draft.aggregate.proposer !== changeSet.proposer) return { id: 'ChangeManagement.ChangeSet:revise->Draft.unchanged.proposer', outcome: 'Draft', kind: 'unchanged', field: 'proposer', source: 'after.proposer == before.proposer' };
@@ -1928,7 +1954,7 @@ export type ChangeSetEvent = ChangeSetProposed | ChangeSetEvaluated | ApprovalRe
 export const ChangeSetAvailability: Availability = {
     aggregate: 'ChangeManagement.ChangeSet',
     commands: {
-        revise: { '*': ['Draft'] },
+        revise: { '*': ['Draft', 'Evaluated', 'Stale'] },
         evaluate: { '*': ['Draft', 'Stale'] },
         approve: { '*': ['Evaluated'] },
         recordEvidence: { '*': ['Evaluated'] },
@@ -1946,19 +1972,19 @@ export const ChangeSetAvailability: Availability = {
 };
 
 /**
- * Whether ChangeSet.revise can be called on the changeSet in its state (Draft).
+ * Whether ChangeSet.revise can be called on the changeSet in its state (Draft | Evaluated | Stale).
  * @see models/change-management/change-set.dt:94
  */
-export const canReviseChangeSet = (changeSet: ChangeSet): changeSet is DraftChangeSet => isAvailable(ChangeSetAvailability, 'revise', changeSet);
+export const canReviseChangeSet = (changeSet: ChangeSet): changeSet is DraftChangeSet | EvaluatedChangeSet | StaleChangeSet => isAvailable(ChangeSetAvailability, 'revise', changeSet);
 
 /**
  * The error of ChangeSet.revise called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
  * @see models/change-management/change-set.dt:94
  */
-export type ReviseChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'revise', 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Draft'>;
+export type ReviseChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'revise', 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Rejected' | 'Cancelled', 'Draft' | 'Evaluated' | 'Stale'>;
 
 /**
- * ChangeSet.revise for the changeSet in any state: the command in a source state (Draft), and `ReviseChangeSetUnavailable` in another.
+ * ChangeSet.revise for the changeSet in any state: the command in a source state (Draft | Evaluated | Stale), and `ReviseChangeSetUnavailable` in another.
  * @see models/change-management/change-set.dt:94
  */
 export type ReviseChangeSetFromAnyState = (
@@ -2323,11 +2349,23 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
             if (t.before.state === 'Draft') { const postcondition = checkReviseChangeSetEnsures(t.before, t.params, t.result.value);
               if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
             }
+            if (t.before.state === 'Evaluated') { const postcondition = checkReviseChangeSetEnsures(t.before, t.params, t.result.value);
+              if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
+            }
+            if (t.before.state === 'Stale') { const postcondition = checkReviseChangeSetEnsures(t.before, t.params, t.result.value);
+              if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
+            }
             { const made = Object.values(t.result.value).find((x) => x !== undefined); if (made) {
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
             if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Draft'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 94 });
+                violations.push(...eventViolations);
+            }
+            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 94 });
+                violations.push(...eventViolations);
+            }
+            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Stale'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 94 });
                 violations.push(...eventViolations);
             }
             return result();

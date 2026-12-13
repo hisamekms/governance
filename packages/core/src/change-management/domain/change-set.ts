@@ -43,6 +43,8 @@ export const changeSetCommands: CM.ChangeSetCommands = {
 
   revise: CM.decideReviseChangeSet({
     Draft: (_cs, { contentDigest }) => ok({ Draft: { set: { contentDigest }, events: {} } }),
+    Evaluated: (_cs, { contentDigest }) => ok({ Draft: { set: { contentDigest }, events: {} } }),
+    Stale: (_cs, { contentDigest }) => ok({ Draft: { set: { contentDigest }, events: {} } }),
   }),
 
   evaluate: CM.decideEvaluateChangeSet({

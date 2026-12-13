@@ -175,7 +175,7 @@ async function viewChanges() {
     h('h2', {}, 'ChangeSet 一覧'),
     h('table', {}, h('tr', {}, ['id', 'title', 'state', 'proposer', 'updated'].map((x) => h('th', {}, x))),
       list.map((c) => h('tr', {}, h('td', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); state.param = c.id; render(); } }, c.id)),
-        h('td', {}, c.title), h('td', {}, tag(c.state, c.state === 'committed' ? 'ok' : ['rejected', 'recovery_required', 'publication_incomplete'].includes(c.state) ? 'bad' : '')), h('td', {}, c.proposer), h('td', {}, c.updatedAt)))),
+        h('td', {}, c.title), h('td', {}, tag(c.state, c.state === 'Committed' ? 'ok' : ['Rejected', 'RecoveryRequired', 'PublicationIncomplete'].includes(c.state) ? 'bad' : '')), h('td', {}, c.proposer), h('td', {}, c.updatedAt)))),
     h('h2', {}, '新しい ChangeSet（ProposeChangeRequest JSON）'),
     editor,
     h('div', { class: 'row' }, btn('提案', () => act(async () => {
