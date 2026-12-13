@@ -1,0 +1,4 @@
+# Governance MVP — core prototype
+Node 22.16+ (node:sqlite experimental on this version), TypeScript 5.8. Run `npm install` and `npm test`. In an offline environment with global tsc, `npm test` runs the dependency-free core tests without installation.
+
+This is an executable **partial MVP**, not an enforcement service. The core implements policy composition, explicit bindings, basic completion checks and SQLite snapshot CAS/history. The optional TypeBox 0.34 / Ajv 8 adapter is provided but not executed in the offline build. It is not a verified implementation of DT, MCP, HTTP, identity, or a cross-store publication protocol. Never expose the raw Store or evaluator to untrusted callers; actor identities and changes are trusted inputs in this prototype. No production authorization claim is made. See docs/design.md.
