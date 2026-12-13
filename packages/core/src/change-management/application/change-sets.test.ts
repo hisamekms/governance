@@ -84,7 +84,8 @@ describe('typed definitions', () => {
     ];
     const unmigrated = await proposeAndEvaluate(bump);
     expect(unmigrated.evaluation!.blockers.join()).toMatch(/schema version 1 is not the current version 2/);
-    const migrated = await proposeAndEvaluate([...bump, { ...latency('lat.checkout'), expectedRevision: 1, definition: { ...(latency('lat.checkout') as Extract<ChangeItem, { op: 'definition.put' }>).definition, schemaVersion: 2 } }]);
+    const put = latency('lat.checkout') as Extract<ChangeItem, { op: 'definition.put' }>;
+    const migrated = await proposeAndEvaluate([...bump, { ...put, expectedRevision: 1, definition: { ...put.definition, schemaVersion: 2 } }]);
     expect(migrated.evaluation!.blockers).toEqual([]);
     expect(migrated.evaluation!.obligations.find((o) => o.id === 'approval:administrator')?.humanOnly).toBe(true);
   });

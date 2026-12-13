@@ -13,7 +13,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "lint:deps": "depcruise packages apps tests --config .dependency-cruiser.cjs",
     "dt:check": "dt check",
