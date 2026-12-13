@@ -7,7 +7,7 @@ import type { AssessedChange, ExternalCandidate, Observation, ScopeNode, ScopeRe
 import { scopeKey } from '@governance/contracts';
 import type { ChangeManagement } from '@governance/core';
 import { GitRepository, globToRegExp, type FileChange } from './git.js';
-import { DomainTrailModelReader, type ModelSnapshot } from '../domaintrail/model-reader.js';
+import { DomainTrailModelReader, type ModelFacet, type ModelSnapshot } from '../domaintrail/model-reader.js';
 
 export interface RepositoryConfig {
   readonly id: string;
@@ -200,17 +200,70 @@ function dedupe(nodes: readonly ScopeNode[]): ScopeNode[] {
   return [...m.values()];
 }
 
+/**
+ * Pairs what disappeared with what appeared when exactly one candidate on each side has the same shape (meaning with
+ * its own names replaced): a context renamed, or an aggregate renamed within or moved between contexts. Ambiguous or
+ * changed ones stay delete + create. A detected rename is still a change to review; it only names the successor.
+ */
+function uniquePairs<T>(removed: readonly T[], added: readonly T[], key: (x: T) => string): [T, T][] {
+  const count = (xs: readonly T[]) => xs.reduce((m, x) => m.set(key(x), (m.get(key(x)) ?? 0) + 1), new Map<string, number>());
+  const r = count(removed), a = count(added);
+  return removed.filter((x) => r.get(key(x)) === 1 && a.get(key(x)) === 1).map((x) => [x, added.find((y) => key(y) === key(x))!]);
+}
+
 /** Model element changes between two snapshots, each in the scope it belongs to (the old scope for deletions). */
 export function modelChanges(before: ModelSnapshot, after: ModelSnapshot, repository: string): AssessedChange[] {
-  const b = new Map(before.facets.map((f) => [f.id, f]));
-  const a = new Map(after.facets.map((f) => [f.id, f]));
   const out: AssessedChange[] = [];
-  const push = (f: (typeof before.facets)[number], operation: AssessedChange['operation'], impact: AssessedChange['impact'], detail: string) =>
+  const dt = (namespace: 'context' | 'aggregate', externalId: string) => ({ provider: 'dt', namespace, externalId });
+
+  // Contexts renamed as a whole.
+  const ctxNames = (s: ModelSnapshot) => new Set(s.contexts.map((c) => c.name));
+  const ctxBefore = ctxNames(before), ctxAfter = ctxNames(after);
+  const ctxShape = (s: ModelSnapshot) => (name: string) => s.contextShapes?.get(name) ?? `unknown:${name}`;
+  const contextRenames = new Map(
+    uniquePairs(
+      [...ctxBefore].filter((c) => !ctxAfter.has(c)).map((c) => ({ c, shape: ctxShape(before)(c) })),
+      [...ctxAfter].filter((c) => !ctxBefore.has(c)).map((c) => ({ c, shape: ctxShape(after)(c) })),
+      (x) => x.shape,
+    ).map(([x, y]) => [x.c, y.c]),
+  );
+  for (const [from, to] of contextRenames)
+    out.push({ ref: `${repository}:dt:${from}`, target: 'model', operation: 'rename', impact: 'unknown', scope: dt('context', from), successor: dt('context', to), source: 'domaintrail', detail: `context ${from} renamed to ${to}` });
+
+  // Aggregates renamed or moved (including those carried along by a renamed context).
+  const aggBefore = new Map(before.aggregates.map((x) => [x.id, x]));
+  const aggAfter = new Map(after.aggregates.map((x) => [x.id, x]));
+  const aggregateMoves = new Map(
+    uniquePairs(
+      [...aggBefore.values()].filter((x) => !aggAfter.has(x.id)),
+      [...aggAfter.values()].filter((x) => !aggBefore.has(x.id)),
+      (x) => x.shape,
+    ).map(([x, y]) => [x.id, y]),
+  );
+  for (const [from, to] of aggregateMoves) {
+    const old = aggBefore.get(from)!;
+    const operation = old.context === to.context || contextRenames.get(old.context) === to.context ? 'rename' : 'move';
+    out.push({ ref: `${repository}:dt:${from}`, target: 'model', operation, impact: 'unknown', scope: dt('aggregate', from), successor: dt('aggregate', to.id), source: 'domaintrail', detail: `aggregate ${from} ${operation === 'rename' ? 'renamed' : 'moved'} to ${to.id}` });
+  }
+
+  // Facets, with the ids of renamed things mapped to their successors before comparing.
+  const successorOf = (f: ModelFacet): string => {
+    const [agg, part] = f.id.split('#');
+    if (part !== undefined) return aggregateMoves.has(agg!) ? `${aggregateMoves.get(agg!)!.id}#${part}` : f.id;
+    const ctx = f.scope.externalId;
+    return contextRenames.has(ctx) ? `${contextRenames.get(ctx)}${f.id.slice(ctx.length)}` : f.id;
+  };
+  const b = new Map(before.facets.map((f) => [successorOf(f), f]));
+  const a = new Map(after.facets.map((f) => [f.id, f]));
+  const push = (f: ModelFacet, operation: AssessedChange['operation'], impact: AssessedChange['impact'], detail: string) =>
     out.push({ ref: `${repository}:dt:${f.id}`, target: 'model', operation, impact, scope: { provider: 'dt', ...f.scope }, definitionType: f.definitionType, source: 'domaintrail', detail });
   for (const [id, f] of a) {
     const old = b.get(id);
     if (!old) push(f, 'create', 'compatible', `added ${f.label}`);
-    else if (old.digest !== f.digest) push(f, 'update', old.editorialDigest === f.editorialDigest ? 'editorial' : 'unknown', `changed ${f.label}`);
+    else if (old.id !== f.id) {
+      // Carried over by a rename: only a change beyond the names is a change of the element itself.
+      if (old.shapeDigest !== f.shapeDigest) push(f, 'update', 'unknown', `changed ${f.label} (and renamed from ${old.id})`);
+    } else if (old.digest !== f.digest) push(f, 'update', old.editorialDigest === f.editorialDigest ? 'editorial' : 'unknown', `changed ${f.label}`);
   }
   for (const [id, f] of b) if (!a.has(id)) push(f, 'delete', 'breaking', `removed ${f.label}`);
   return out.sort((x, y) => x.ref.localeCompare(y.ref));

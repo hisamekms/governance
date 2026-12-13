@@ -44,12 +44,20 @@ export interface ModelFacet {
   /** Digest of its content; `editorialDigest` ignores labels, descriptions, comments, layout and locations. */
   readonly digest: string;
   readonly editorialDigest: string;
+  /** `editorialDigest` with the owning aggregate's and context's names replaced, to compare across a rename. */
+  readonly shapeDigest: string;
   readonly label: string;
 }
 
 export interface ModelSnapshot {
   readonly contexts: readonly { name: string; label?: string }[];
-  readonly aggregates: readonly { id: string; context: string; label?: string }[];
+  /**
+   * `shape` digests an aggregate's meaning with its own name and its context's name replaced by placeholders, so an
+   * aggregate renamed or moved without other changes keeps its shape (used to detect renames, never to skip review).
+   */
+  readonly aggregates: readonly { id: string; context: string; label?: string; shape: string }[];
+  /** `shape` of a context: its aggregates' and context-level elements' meaning without the context's own name. */
+  readonly contextShapes?: ReadonlyMap<string, string>;
   readonly facets: readonly ModelFacet[];
 }
 
@@ -74,6 +82,15 @@ function semantic(x: unknown): unknown {
 /** Source text of a declaration without comments and with whitespace collapsed. */
 function stripText(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\s+/g, ' ').trim();
+}
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Replace a qualified aggregate name, the aggregate name and the context name by placeholders (whole words only). */
+function anonymize(text: string, context: string, aggregate: string): string {
+  return text
+    .replace(new RegExp(`\\b${escape(context)}\\.${escape(aggregate)}\\b`, 'g'), '\u0000AGG')
+    .replace(new RegExp(`\\b${escape(aggregate)}\\b`, 'g'), '\u0000AGG')
+    .replace(new RegExp(`\\b${escape(context)}\\b`, 'g'), '\u0000CTX');
 }
 
 const CONTEXT_LEVEL_TYPE: Record<string, ModelFacet['definitionType']> = {
@@ -103,9 +120,9 @@ export class DomainTrailModelReader {
     for (const c of doc.contexts ?? []) {
       for (const e of c.elements) {
         if (e.kind === 'aggregate') {
-          aggregates.push({ id: e.id, context: c.name, ...(e.label ? { label: e.label } : {}) });
           const shown = await runDt(dir, ['show', e.id, '--format', 'json']);
           const el = (JSON.parse(shown.stdout) as { element: Record<string, unknown> }).element;
+          aggregates.push({ id: e.id, context: c.name, ...(e.label ? { label: e.label } : {}), shape: sha(anonymize(JSON.stringify(semantic(el)), c.name, e.name)) });
           const commands = (el.commands as Record<string, unknown>[] | undefined) ?? [];
           const parts: [ModelFacet['definitionType'], string, unknown][] = [
             ['business.structure', 'structure', { fields: el.fields, fieldSets: el.fieldSets, states: (el.states as Record<string, unknown>[] | undefined)?.map(({ invariants: _i, ...s }) => s), kinds: el.kinds, initials: el.initials }],
@@ -113,7 +130,15 @@ export class DomainTrailModelReader {
             ['business.invariant', 'invariants', { invariants: el.invariants, states: (el.states as Record<string, unknown>[] | undefined)?.map((s) => ({ name: s.name, invariants: s.invariants })), requires: commands.map((cmd) => ({ name: cmd.name, requires: cmd.requires })) }],
           ];
           for (const [definitionType, part, content] of parts)
-            facets.push({ id: `${e.id}#${part}`, definitionType, scope: { namespace: 'aggregate', externalId: e.id }, digest: sha(content), editorialDigest: sha(semantic(content)), label: `${e.label ?? e.name} (${part})` });
+            facets.push({
+              id: `${e.id}#${part}`,
+              definitionType,
+              scope: { namespace: 'aggregate', externalId: e.id },
+              digest: sha(content),
+              editorialDigest: sha(semantic(content)),
+              shapeDigest: sha(anonymize(JSON.stringify(semantic(content)), c.name, e.name)),
+              label: `${e.label ?? e.name} (${part})`,
+            });
         } else {
           const text = await sourceOf(e.location);
           facets.push({
@@ -122,12 +147,19 @@ export class DomainTrailModelReader {
             scope: { namespace: 'context', externalId: c.name },
             digest: sha(text),
             editorialDigest: sha(stripText(text)),
+            shapeDigest: sha(stripText(text)),
             label: `${e.kind} ${e.label ?? e.name}`,
           });
         }
       }
     }
-    return { contexts, aggregates, facets };
+    const contextShapes = new Map<string, string>();
+    for (const c of contexts) {
+      const own = facets.filter((f) => f.scope.namespace === 'context' && f.scope.externalId === c.name).map((f) => `${f.id.slice(c.name.length + 1)}:${f.editorialDigest}`);
+      const aggs = aggregates.filter((a) => a.context === c.name).map((a) => `${a.id.slice(c.name.length + 1)}:${a.shape}`);
+      contextShapes.set(c.name, sha([...own.sort(), ...aggs.sort()]));
+    }
+    return { contexts, aggregates, facets, contextShapes };
   }
 
   async check(dir: string): Promise<{ passed: boolean; detail: string }> {

@@ -75,7 +75,8 @@ describe('real adapters', () => {
 
     const c3 = commit({ 'model/billing.dt': MODEL_RENAMED }, 'rename');
     const r = await discovery.assess([{ repository: 'app', base: c1, candidate: c3 }]);
-    expect(r.changes.some((c) => c.operation === 'delete' && c.scope.externalId === 'Billing.Invoice')).toBe(true);
+    // Renamed without other changes: detected, with its successor; nothing reported as deleted.
+    expect(r.changes.filter((c) => c.target === 'model').map((c) => `${c.operation}:${c.scope.externalId}->${c.successor?.externalId ?? ''}`)).toEqual(['rename:Billing.Invoice->Billing.Bill']);
     expect(r.scopesAfter.map((s) => s.ref.externalId)).toContain('Billing.Bill');
 
     const stale = await discovery.assess([{ repository: 'app', base: c2, candidate: c3 }]);

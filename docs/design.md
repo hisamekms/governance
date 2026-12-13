@@ -45,6 +45,7 @@ domain は純粋（application・infra・Node API に依存しない）／他 BC
 - Policy（再利用可能なルール群）と Binding（Policy をスコープに結ぶ。`includeDescendants`）を分離。
 - Policy と Binding の版と状態の遷移（定義・改訂・廃止、結び付け・結び直し・解除、期待した版による楽観的排他、廃止した Policy の ID は再定義しない）は `models/governance/policy.dt` が正本で、生成コードを `governance/domain/lifecycle.ts` 経由で使う。ルールの内容の解釈（解決・緩和）は domain の TypeScript で行う。Binding を外すと記録は残さず（履歴は監査ログ）、同じ ID は新規として結び直す。
 - Scope は外部プロバイダ参照 `provider:namespace:externalId`。`gov:*` は Governance 自身、`dt:context:*` / `dt:aggregate:*` は DT モデルから都度導出（複製しない）。
+- **DT 要素の改名・移動の検出**: Governance は変更前後のモデルを自分で読み、消えた要素と現れた要素のうち、自身の名前（とコンテキスト名）を伏せた「形」が一致し、かつ双方で一意に対応するものを、コンテキストの改名・集約の改名・集約のコンテキスト間移動として報告する（`modelChanges`）。曖昧なもの、名前以外も変わったものは削除＋新規のまま。検出した変更は `successor` を持ち、旧スコープと後継スコープ両方の実効ポリシーの join が適用される。Binding・定義の付け替えは自動では行わず、旧スコープに残る Binding・定義のブロッカーに、追加すべき `scope.migrate` 項目を示す（付け替え自体は Policy 変更として人間の管理者承認が必要）。
 - 解決は束の join（`governance/domain/effect-lattice.ts`）: deny は any、承認は和（human-only が包含）、check は和、representation は積、canonical は一意でなければ conflict、required+optional=required、required+prohibited=conflict、persistent が transient に勝つ。可換・結合・冪等・単調を fast-check の PBT で検証。後勝ちはない。
 - 解決不能（未知スコープ、親欠落、循環、未知・廃止 Policy への Binding、適用 Policy なし）はすべて conflict = fail closed。
 - 実効ポリシーは保存しない（常に現行正本から計算）。
@@ -103,7 +104,8 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 
 ## 10. 既知の制約・未実装
 
-- DT 要素の改名は検出しない（削除＋新規として扱い、旧スコープに Binding があれば `scope.migrate` するまでブロック）。
+- DT のコンテキストレベル要素（event・id 型など）の改名・移動は検出しない（削除＋新規）。コンテキストごと改名した場合は除く。
+- 改名と同時に中身も変えた要素は改名として検出しない（削除＋新規）。
 - `dt:*` スコープの移行は Binding の付け替えのみ。split は Binding を複製する。
 - 承認の取り消し、ChangeSet のコメントは未実装。
 - 同じ fingerprint・検証項目に成功と失敗の証跡が両方あれば、成功が 1 つあれば充足とみなす（CI の再実行を許すため）。

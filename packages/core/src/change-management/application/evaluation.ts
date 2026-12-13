@@ -3,6 +3,7 @@
 // proposer declares about impact, scope or verification is used.
 import {
   META_TARGETS,
+  parseScopeKey,
   scopeKey,
   type AssessedChange,
   type ChangeItem,
@@ -116,9 +117,11 @@ function effectiveFor(change: AssessedChange, before: { state: PolicyState; scop
     ...(change.definitionType ? { definitionType: change.definitionType } : {}),
   };
   const key = scopeKey(change.scope);
-  const worlds = [before, after].filter((w) => w.scopes.nodes.has(key));
-  if (!worlds.length) return resolve(after.state, after.scopes, subject); // reports the unknown scope (fail closed)
-  return worlds.map((w) => resolve(w.state, w.scopes, subject)).reduce(joinEffectivePolicies);
+  const resolutions = [before, after].filter((w) => w.scopes.nodes.has(key)).map((w) => resolve(w.state, w.scopes, subject));
+  // A detected rename or move: the policies of where it continues apply as well (it must satisfy both).
+  if (change.successor) resolutions.push(resolve(after.state, after.scopes, { ...subject, scope: change.successor }));
+  if (!resolutions.length) return resolve(after.state, after.scopes, subject); // reports the unknown scope (fail closed)
+  return resolutions.reduce(joinEffectivePolicies);
 }
 
 export interface EvaluationResult extends Evaluation {
@@ -151,6 +154,12 @@ export async function evaluate(
   blockers.push(...definitionIntegrity(candidate.definitions, (k) => after.snapshot.nodes.has(k), deps.validator).map((p) => `candidate definitions: ${p}`));
 
   const changes = [...candidate.changes, ...external.changes];
+  // Point a blocker about a vanished scope at its detected successor; the migration itself stays explicit.
+  const successors = new Map(changes.filter((c) => c.successor).map((c) => [scopeKey(c.scope), c.successor!]));
+  for (const [i, b] of blockers.entries())
+    for (const [from, to] of successors)
+      if (b.includes(`unknown scope ${from}`))
+        blockers[i] = `${b} (it continues as ${scopeKey(to)}: add ${JSON.stringify({ op: 'scope.migrate', from: parseScopeKey(from), to: [to] })} to this change set)`;
   if (!changes.length && !blockers.length) blockers.push('the change set changes nothing');
   const assessed: AssessedWithPolicy[] = changes.map((change) => ({ change, effective: effectiveFor(change, beforeWorld, afterWorld) }));
 

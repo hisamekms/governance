@@ -243,6 +243,8 @@ export const AssessedChange = Strict({
   impact: Impact,
   scope: ScopeRef,
   definitionType: Type.Optional(Identifier),
+  /** For a rename or move Governance detected itself: the scope the thing continues as. Policies of both apply. */
+  successor: Type.Optional(ScopeRef),
   source: Enum(['governance', 'domaintrail', 'git'] as const),
   detail: Type.String(),
 });

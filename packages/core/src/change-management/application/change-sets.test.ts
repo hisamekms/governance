@@ -180,6 +180,33 @@ describe('policies inside the change set', () => {
 });
 
 describe('scopes', () => {
+  test('a detected rename names the successor in the blocker, and a move must satisfy the policies of where it goes', async () => {
+    const pay: ScopeRef = { provider: 'dt', namespace: 'context', externalId: 'Payments' };
+    deps.discovery.scopes = [...dtScopes, { ref: pay, parent: ROOT_SCOPE, label: 'Payments' }];
+    const strict = { id: 'strict', title: 'Strict', rules: [{ selector: { targets: ['model' as const] }, effect: { checks: ['model-based-tests'] } }] };
+    const setup = await proposeAndEvaluate([
+      { op: 'policy.put', policy: strict, expectedRevision: null },
+      { op: 'binding.put', binding: { id: 'pay-strict', policyId: 'strict', target: pay, includeDescendants: true }, expectedRevision: null },
+      { op: 'binding.put', binding: { id: 'b-invoice', policyId: 'baseline', target: agg, includeDescendants: true }, expectedRevision: null },
+    ]);
+    expect(setup.evaluation!.blockers).toEqual([]);
+    svc.approve(admin, setup.id, { fingerprint: setup.evaluation!.fingerprint, role: 'administrator' });
+    expect((await svc.authorize(agent, setup.id)).state).toBe('Committed');
+
+    const moved: ScopeRef = { provider: 'dt', namespace: 'aggregate', externalId: 'Payments.Invoice' };
+    const move: AssessedChange = { ref: 'app:dt:Billing.Invoice', target: 'model', operation: 'move', impact: 'unknown', scope: agg, successor: moved, source: 'domaintrail', detail: 'aggregate Billing.Invoice moved to Payments.Invoice' };
+    deps.discovery.heads.set('app', sha('a'));
+    deps.discovery.assessments.set(sha('e'), { changes: [move], scopesAfter: [dtScopes[0]!, { ref: pay, parent: ROOT_SCOPE, label: 'Payments' }, { ref: moved, parent: pay, label: 'Invoice' }] });
+    const external = [{ repository: 'app', base: sha('a'), candidate: sha('e') }];
+    const blocked = await proposeAndEvaluate([], external);
+    expect(blocked.evaluation!.blockers.join()).toContain('it continues as dt:aggregate:Payments.Invoice: add {"op":"scope.migrate"');
+    // The successor's policies (strict, via Payments) apply on top of the old scope's.
+    expect(blocked.evaluation!.obligations.map((o) => o.id)).toContain('check:model-based-tests');
+    const migrated = await proposeAndEvaluate([{ op: 'scope.migrate', from: agg, to: [moved] }], external);
+    expect(migrated.evaluation!.blockers).toEqual([]);
+    expect(migrated.evaluation!.obligations.map((o) => o.id)).toEqual(expect.arrayContaining(['check:model-based-tests', 'approval:administrator']));
+  });
+
   test('a model change that removes a bound scope is blocked until the binding is migrated', async () => {
     const bind: ChangeItem = { op: 'binding.put', binding: { id: 'b-invoice', policyId: 'baseline', target: agg, includeDescendants: true }, expectedRevision: null };
     const first = await proposeAndEvaluate([bind]);
