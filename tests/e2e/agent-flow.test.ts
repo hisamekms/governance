@@ -154,6 +154,12 @@ describe('agent workflow over MCP and HTTP', () => {
     expect((await a.call('authorize_change', { changeSetId: id })).value.error).toBe('conflict');
 
     await json('agent-b', 'POST', `/api/change-sets/${id}/approvals`, { fingerprint, role: 'reviewer' });
+    // A reviewer can take its approval back before authorization; nobody else can, and it then stops counting.
+    expect((await a.call('withdraw_approval', { changeSetId: id })).value.error).toBe('conflict');
+    const b = await mcpAs('agent-b');
+    expect((await b.call('withdraw_approval', { changeSetId: id })).value.approvals).toEqual([]);
+    expect((await a.call('check_completion', { changeSetId: id })).value.unmet.map((o: { id: string }) => o.id)).toContain('approval:reviewer');
+    await json('agent-b', 'POST', `/api/change-sets/${id}/approvals`, { fingerprint, role: 'reviewer' });
     // Evidence bound to another fingerprint is refused.
     expect((await http('ci', 'POST', `/api/change-sets/${id}/evidence`, { fingerprint: 'a'.repeat(64), check: 'build', passed: true, detail: 'x' })).status).toBe(409);
     // ci is trusted for build and unit-tests only.

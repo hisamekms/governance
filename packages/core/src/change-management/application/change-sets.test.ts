@@ -114,6 +114,24 @@ describe('approvals, evidence and staleness', () => {
     expect(() => svc.approve(proposer, cs.id, { fingerprint: e.evaluation!.fingerprint, role: 'reviewer' })).toThrow(/SelfApproval/);
   });
 
+  test('an approver withdraws only its own approval, before authorization, and it stops counting', async () => {
+    const cs = await proposeAndEvaluate([latency('lat.x')]);
+    const fp = cs.evaluation!.fingerprint;
+    expect(() => svc.withdrawApproval(otherAgent, cs.id)).toThrow(/NoApproval/);
+    svc.approve(otherAgent, cs.id, { fingerprint: fp, role: 'reviewer' });
+    svc.approve(admin, cs.id, { fingerprint: fp, role: 'reviewer' });
+    expect(() => svc.withdrawApproval(adminAgent, cs.id)).toThrow(/NoApproval/); // nobody withdraws another's approval
+    const after = svc.withdrawApproval(otherAgent, cs.id);
+    expect(after.approvals.map((a) => a.approver)).toEqual(['alice']);
+    svc.withdrawApproval(admin, cs.id);
+    expect(svc.get(cs.id).approvals).toEqual([]);
+    await expect(svc.authorize(agent, cs.id)).rejects.toThrow(/ObligationsUnmet/);
+    svc.approve(otherAgent, cs.id, { fingerprint: fp, role: 'reviewer' });
+    expect((await svc.authorize(agent, cs.id)).state).toBe('Committed');
+    expect(() => svc.withdrawApproval(otherAgent, cs.id)).toThrow(); // too late once authorized
+    expect(deps.repo.history().map((h) => h.action)).toContain('withdraw-approval');
+  });
+
   test('an approval for another fingerprint is refused', async () => {
     const cs = await proposeAndEvaluate([latency('lat.x')]);
     expect(() => svc.approve(otherAgent, cs.id, { fingerprint: 'f'.repeat(64), role: 'reviewer' })).toThrow(/FingerprintMismatch/);

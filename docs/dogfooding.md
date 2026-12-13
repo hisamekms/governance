@@ -48,7 +48,7 @@ MCP を読み込めない環境では `scripts/dogfood/mcp-call.mjs <tool> '<jso
 1. 監視ブランチの先頭から作業ブランチを切り、変更をコミットする（`base` = 監視ブランチの先頭、`candidate` = 作業ブランチの先頭）。
 2. `dev-agent`: `get_effective_policy` → `propose_change`（`external: [{repository: "governance", base, candidate}]`）→ `evaluate_changes` → `check_completion`。
 3. `ci`: `GOVERNANCE_TOKEN=$(cat ~/.governance/ci.token) node scripts/dogfood/verify.mjs <cs-id>`。候補コミットのクリーンなチェックアウトで build・依存規則・テストを実行して証跡を記録する。`dt-check` は Governance 内蔵の検証器が評価時に実行済み。
-4. `review-agent`（別のエージェント）: 差分を読み、`approve_change` か `reject_change`。
+4. `review-agent`（別のエージェント）: 差分を読み、`approve_change` か `reject_change`。認可前なら `withdraw_approval` で自分の承認を取り消せる。
 5. 人間の承認が必要な義務（Policy 変更、モデルの不変条件の変更など）は管理 UI から管理者が承認する。
 6. `dev-agent`: `authorize_change` → `start_publication` → 監視ブランチを candidate まで進める（fast-forward、マージコミット、squash いずれも可）→ `observe_publication` で Committed。
 7. 監視ブランチを GitHub に push する。

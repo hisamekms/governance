@@ -62,6 +62,16 @@ export const changeSetCommands: CM.ChangeSetCommands = {
       }),
   }),
 
+  withdrawApproval: CM.decideWithdrawApprovalChangeSet({
+    Evaluated: (cs, { approver }) =>
+      ok({
+        Evaluated: {
+          set: { approvals: cs.approvals.filter((a) => a.approver !== approver) },
+          events: { 'ChangeManagement.ApprovalWithdrawn': { type: 'ChangeManagement.ApprovalWithdrawn', changeSetId: cs.id, approver } },
+        },
+      }),
+  }),
+
   recordEvidence: CM.decideRecordEvidenceChangeSet({
     Evaluated: (cs, { submitted }) =>
       ok({

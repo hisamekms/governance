@@ -109,6 +109,13 @@ context ChangeManagement {
       changes approvals = [... before.approvals, approval]
       emits ApprovalRecorded
 
+    /// 承認者は確定許可の前なら自分の承認を取り消せる。取り消した承認は義務の充足に数えない。
+    command withdrawApproval(approver: PrincipalId) "承認を取り消す"
+      Evaluated -> Evaluated
+      requires hasApproval "取り消す承認がある" { approvals.some(a => a.approver == approver) } else NoApproval
+      changes approvals = before.approvals.filter(a => a.approver != approver)
+      emits ApprovalWithdrawn
+
     command recordEvidence(submitted: Evidence) "証跡を記録する"
       Evaluated -> Evaluated
       requires notProposer "提案者は証跡を発行できない" { submitted.verifier != proposer } else SelfVerification
@@ -204,6 +211,10 @@ context ChangeManagement {
     changeSetId: ChangeSetId
     approval: Approval
   }
+  event ApprovalWithdrawn "承認取消" {
+    changeSetId: ChangeSetId
+    approver: PrincipalId
+  }
   event EvidenceRecorded "証跡記録" {
     changeSetId: ChangeSetId
     submitted: Evidence "記録された証跡"
@@ -243,6 +254,7 @@ context ChangeManagement {
 
   error InvalidEvaluation
   error SelfApproval
+  error NoApproval
   error SelfVerification
   error SelfRejection
   error FingerprintMismatch
