@@ -19,3 +19,7 @@ Governance の開発に参加するエージェント・開発者向けの短い
 - 統治の不変条件（自己承認禁止、fingerprint 束縛、Stale、緩和検出、部分反映を Committed にしない等）を変えるときは、テストを先に変え、理由を docs/design.md に書く。最上位の信頼境界（管理 CLI、初期管理者）を API/MCP に出さない。
 - 秘密情報（トークン、DB）をコミットしない。
 - docs/design.md には現行の設計と、実際に検証したことだけを書く。未検証のことは未検証と書く。
+
+## このリポジトリ自身の変更を Governance で統治する場合
+
+docs/dogfooding.md の流れに従う。開発エージェントは `dev-agent` のトークンだけを使い、レビュー（`review-agent`）・検証（`ci`）・人間の承認を自分で行わない。`check_completion` の `unmet` と `next` が次にすべきことを示す。

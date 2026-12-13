@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+// The trusted verifier of the dogfooding setup. Given a change set, it runs the checks the verifier is assigned on a
+// clean checkout of each candidate commit (never on a working tree an agent edits) and submits the results as
+// evidence bound to the change set's current fingerprint. In a real deployment this runs in CI, and the `ci` token
+// is available only there; an agent must not hold it.
+//
+//   GOVERNANCE_TOKEN=$(cat ~/.governance/ci.token) node scripts/dogfood/verify.mjs cs_...
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const CHECKS = {
+  build: ['npm', ['run', 'build']],
+  'dependency-rules': ['npm', ['run', 'lint:deps']],
+  'unit-tests': ['npm', ['test']],
+};
+const [id] = process.argv.slice(2);
+const token = process.env.GOVERNANCE_TOKEN;
+const url = process.env.GOVERNANCE_URL ?? 'http://127.0.0.1:4600';
+if (!id || !token) {
+  console.error('usage: GOVERNANCE_TOKEN=<verifier token> node scripts/dogfood/verify.mjs <change-set-id>');
+  process.exit(2);
+}
+const api = async (method, path, body) => {
+  const r = await fetch(url + path, { method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const json = await r.json();
+  if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${json.message}`);
+  return json;
+};
+
+const ROOT = resolve(import.meta.dirname, '..', '..');
+const cs = await api('GET', `/api/change-sets/${encodeURIComponent(id)}`);
+if (cs.state !== 'Evaluated' || !cs.evaluation) throw new Error(`${id} is ${cs.state}; evaluate it first`);
+const wanted = cs.evaluation.obligations.filter((o) => o.kind === 'verification' && !o.satisfied && CHECKS[o.check]).map((o) => o.check);
+const candidates = cs.external.filter((e) => e.repository === 'governance');
+if (!wanted.length || !candidates.length) {
+  console.log('nothing to verify here');
+  process.exit(0);
+}
+for (const c of candidates) {
+  const dir = mkdtempSync(join(tmpdir(), 'gov-verify-'));
+  const run = (cmd, args) => spawnSync(cmd, args, { cwd: dir, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GOVERNANCE_TOKEN: '' } });
+  try {
+    // A clean, detached copy of exactly the candidate commit, with dependencies from its own lockfile.
+    const add = spawnSync('git', ['-C', ROOT, 'worktree', 'add', '--detach', dir, c.candidate], { encoding: 'utf8' });
+    if (add.status !== 0) throw new Error(add.stderr);
+    const install = run('npm', ['ci', '--prefer-offline', '--no-audit', '--no-fund']);
+    for (const check of wanted) {
+      const [cmd, args] = CHECKS[check];
+      const r = install.status === 0 ? run(cmd, args) : install;
+      const passed = r.status === 0;
+      const tail = `${r.stdout}\n${r.stderr}`.trim().split('\n').filter((l) => !l.includes('ExperimentalWarning') && !l.includes('trace-warnings')).slice(-3).join(' | ');
+      const detail = `${check} on ${c.candidate.slice(0, 12)}: exit ${r.status}${install.status === 0 ? '' : ' (npm ci failed)'}; ${tail}`.slice(0, 1900);
+      await api('POST', `/api/change-sets/${encodeURIComponent(id)}/evidence`, { fingerprint: cs.evaluation.fingerprint, check, passed, detail });
+      console.log(`${passed ? 'passed' : 'FAILED'}  ${check}  ${detail}`);
+    }
+  } finally {
+    spawnSync('git', ['-C', ROOT, 'worktree', 'remove', '--force', dir]);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

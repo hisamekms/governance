@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "governance": {
+      "command": "node",
+      "args": ["apps/mcp/dist/main.js"],
+      "env": {
+        "GOVERNANCE_URL": "${GOVERNANCE_URL:-http://127.0.0.1:4600}",
+        "GOVERNANCE_TOKEN": "${GOVERNANCE_TOKEN}"
+      }
+    }
+  }
+}
