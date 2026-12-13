@@ -1,31 +1,107 @@
-# Governance 設計決定案
+# Governance — 設計（現行）
 
-## Context map
-Definition BC: schema/type registry and typed definition lifecycle. Governance BC: reusable policy, explicit scope bindings, pure resolver. Change Management BC: candidate revision, obligations, approval and evidence. Application orchestrates BCs; domain does not call another BC's implementation. Public contracts are TypeScript/JSON Schema; no DT runtime dependency in contracts.
+この文書は現在のリポジトリの状態を説明する。履歴ではなく現行設計のみを書く（変更の経緯は git log）。
 
-## Decisions
-- Policy and Binding separate; latest active policy revision applies. All candidate changes re-evaluated against current revision before authorization. Policy/schema/binding edits require independent administrator approval as immutable bootstrap floor; stronger policies may add obligations. This conservative rule is not a semantic relaxation detector.
-- Scope hierarchy supplied by trusted provider, not duplicated as canonical model. Snapshot in prototype is supplied by caller. Dangling references and cycles fail closed. Scope rename/move/delete requires explicit mapping and before/after impact review in future orchestration.
-- Compose constraints by union of obligations/approvals, intersection of allowed representations, deny-any, conflicts explicit. Persistent beats transient; required plus prohibited conflicts. No implicit override. Unknown changes block.
-- Definitions use versioned schema, active or retired, persistent or transient. Drafts are candidates; current-state reads exclude retired by default in future API. Explicit migration required for schema version changes. Definition cardinality and canonical uniqueness not implemented.
-- Actor comes from trusted authentication layer, never from MCP user input. Agent proposes, independent reviewer/owner approves, trusted verifier emits evidence. Bind approvals and checks to evaluation fingerprint and base/candidate revisions. Prototype trusts actor fields; production must verify and persist them.
-- Publication: authorize immutable candidate against current revisions, then external controller publishes with CAS; reconcile observed heads before marking committed. Partial publication is blocked/recovery-required. No distributed transaction promised. SQLite snapshot/history uses local atomic transaction only.
+## 1. 責務の境界
 
-## Event Storming (design, not validated DT syntax)
-| Command | Event | Guard |
+| 層 | 担当 | ここでやらないこと |
 |---|---|---|
-| RegisterDefinitionType | DefinitionTypeRegistered | unique id/version, valid schema |
-| ProposePolicyRevision | PolicyRevisionProposed | expected revision, valid rules |
-| BindPolicy / UnbindPolicy | PolicyBound / PolicyUnbound | resolved scope, authorized change |
-| EvaluateChangeSet | ChangeSetEvaluated | trusted diff, all scopes resolved |
-| RecordApproval | ApprovalRecorded | independent actor, exact fingerprint |
-| RecordEvidence | EvidenceRecorded | trusted verifier, exact fingerprint |
-| AuthorizeChangeSet | ChangeSetAuthorized | all obligations satisfied, current base |
-| ObservePublication | ChangeSetCommitted / PublicationIncomplete | exact candidate revisions |
-| RetireDefinition | DefinitionRetired | no required definition removed |
+| DomainTrail | 業務モデル（Context / Aggregate / Invariant / Event…）。`models/` が正本 | Governance は DT の概念を再定義しない。DT の要素は `dt show` から読むだけ |
+| Governance（本リポジトリ） | Definition Type、Representation、Schema、Policy、Binding、DT 以外の型付き定義、ChangeSet、承認、証跡 | 実行（ビルド・マージ・デプロイ）はしない |
+| wadachi / CI / 人間 | 実行。候補リビジョンの作成、テスト実行、マージ | 承認や検証結果の自己申告は受け付けない |
 
-## Acceptance and gaps
-Executed tests: inheritance, deterministic composition, conflicts, dangling reference, unknown impact, bootstrap protection, approval/evidence, stale base/fingerprint, SQLite CAS/history, validation port, absent policy. Remaining: real DT discovery and trusted semantic diff, scope migration, full before/after policy relaxation/management obligation evaluation, schema registry and migration, canonical uniqueness, actual TypeBox/Ajv adapter verification, durable changes/approvals/evidence, authenticated backend/MCP/UI, external publication reconciliation, DT model and formal/MBT verification. No direct deployment. Current code is a foundation, not the full acceptance suite.
+## 2. 構成（モジュラーモノリス）
 
-## Planned public MCP contract
-Read: list_definition_types, get_definition_schema, discover_definitions, get_effective_policy. Write proposals: propose_change, submit_evidence (trusted verifier only), check_completion. Actual diff acquisition belongs to backend/controller, not agent self-report. Final publication requires trusted controller. No endpoint implemented yet.
+```
+packages/contracts        公開契約（TypeBox → JSON Schema 2020-12）。内部にも DomainTrail にも依存しない
+packages/core/src
+  definition/{domain,application}         Definition Type・Schema・型付き定義
+  governance/{domain,application}         Scope・Policy・Binding・解決（束）・緩和検出
+  change-management/{domain,application}  ChangeSet（DT 生成コードで状態遷移）・義務導出・評価・ユースケース
+  generated/domaintrail                   models/ から dt generate ts（手で編集しない）
+  shared                                  canonical JSON、エラー型
+  testing                                 インメモリのテスト用アダプタ（テストからのみ参照可）
+packages/infrastructure   SQLite・Ajv・Git 差分取得・DomainTrail モデル読取・dt check 検証器
+apps/backend              合成ルート、HTTP API、トークン認証、管理 CLI（帯域外）
+apps/mcp                  MCP サーバ（HTTP API の薄いクライアント。DB に触れない）
+apps/web/public           最小管理 UI（静的、API のみ使用）
+models/                   Governance 自身の DomainTrail モデル
+```
+
+依存規則は `.dependency-cruiser.cjs` で静的に検査する（CI の `npm run lint:deps`）:
+domain は純粋（application・infra・Node API に依存しない）／他 BC の domain に入らない／他 BC は `index.ts` 経由のみ／core はアダプタに依存しない／contracts は独立／MCP は core・infra・DB に依存しない／循環禁止。
+
+## 3. 定義と表現
+
+- **Definition Type** = subject × semantics × representation（`typed-json` か `domaintrail`）。DT 表現の型（`business.*`）は DT モデルが正本で、Governance には保存できない（評価時にブロッカー）。
+- **型付き定義**は TypeBox で書いた Schema（JSON Schema 2020-12）を Ajv2020 strict で検証する。型と Schema の二重管理はしない（TypeBox から `Static<>` を導出）。
+- Schema は `id@version` で不変、バージョンは連番。登録時に安全性検査（サイズ・深さ・ノード数、正規表現の長さと危険構造、`$dynamicRef` 等の禁止、外部 `$ref` 禁止、全 object に `additionalProperties:false` を要求）。任意コードの検証器は持たない。
+- Definition Type の Schema を上げると、既存定義は同じ ChangeSet で新バージョンへ移行しない限り評価がブロックされる（明示的移行）。
+- 検証区分: structural（Ajv）／referential（型・スコープ・Schema の存在）／semantic（正本一意、存在要件、表現制約）／conformance（外部検証器の証跡）。混ぜない。
+- 現行／履歴: `discover_definitions` は active のみ。履歴は `get_definition_history` で別取得。
+
+## 4. ポリシー解決
+
+- Policy（再利用可能なルール群）と Binding（Policy をスコープに結ぶ。`includeDescendants`）を分離。
+- Scope は外部プロバイダ参照 `provider:namespace:externalId`。`gov:*` は Governance 自身、`dt:context:*` / `dt:aggregate:*` は DT モデルから都度導出（複製しない）。
+- 解決は束の join（`governance/domain/effect-lattice.ts`）: deny は any、承認は和（human-only が包含）、check は和、representation は積、canonical は一意でなければ conflict、required+optional=required、required+prohibited=conflict、persistent が transient に勝つ。可換・結合・冪等・単調を fast-check の PBT で検証。後勝ちはない。
+- 解決不能（未知スコープ、親欠落、循環、未知・廃止 Policy への Binding、適用 Policy なし）はすべて conflict = fail closed。
+- 実効ポリシーは保存しない（常に現行正本から計算）。
+
+## 5. ChangeSet
+
+DomainTrail モデル `models/change-management/change-set.dt` が正本。状態:
+Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIncomplete | RecoveryRequired) / Committed（内部のみ）、および Stale・Rejected・Cancelled。
+
+- 仕様書の Reviewing は Evaluated に統合した（Evaluated の間に承認・証跡を集める）。
+- **評価**: 信頼された差分（Governance 自身のストア、または Git から自分で取った差分 + `dt show`）から AssessedChange を作り、変更ごとに before/after の実効ポリシーの join を適用する。policy と実装を同じ ChangeSet で変えても旧制約は残る。
+- **fingerprint** = sha256(canonical JSON of 内容, 外部 base/candidate, governance revision, Schema バージョン, 評価結果, 義務, ブロッカー, 反映先)。承認・証跡はこれに束縛され、再評価・改訂で引き継がない。
+- **認可**時に完全に再評価し、fingerprint か governance revision が変わっていれば Stale。
+- **反映**: 外部対象はリポジトリ ref の head を観測し、全対象が candidate に一致したときだけ Committed。一部のみは PublicationIncomplete、想定外の head は RecoveryRequired（人間の管理者のみ回復可）。分散トランザクションは使わない。内部のみの変更は SQLite の 1 トランザクション（OCC: ChangeSet version と workspace revision）で現在状態と履歴を書く。
+- 改訂（revise）は Draft / Evaluated / Stale から Draft に戻し、評価・承認・証跡を捨てる。
+
+## 6. 義務と変更権限
+
+- Policy の `changeAuthority`: autonomous / ai_review / human_approval / prohibited。
+- コード内の不変の下限（Policy では下げられない。`change-management/domain/obligations.ts`）:
+  - Policy・Binding・Scope・Definition Type・Schema の変更 → 人間の administrator 承認
+  - 実効ポリシーの緩和を検出 → 人間の administrator 承認
+  - ai_review で承認指定なし → reviewer 承認、human_approval で人間指定なし → 人間の domain_owner 承認
+  - impact unknown かつ autonomous → reviewer 承認
+- **緩和検出**は、変更前に存在したスコープ × 全対象種別 × 代表的な操作・影響 × 定義タイプの同値類を網羅し、before/after の実効ポリシーを比較する（`impact-analysis.ts`）。仕様が許す「全 Policy 変更に管理者承認」という保守的規則に加え、実際の意味的比較をしている。新規スコープは比較対象外（変更前に制約がないため）。
+- 承認者は提案者と別でなければならない（モデルの `notProposer`）。human-only 承認は kind=human の主体のみ。
+
+## 7. 主体と信頼境界
+
+- 主体・ロールは認証（Bearer トークン、SHA-256 ハッシュで保存）からのみ決まる。MCP ツールに identity・role の入力はない（approve の `role` は「自分のどのロールで承認するか」で、サーバ側で保有を検査）。
+- ロール: administrator / domain_owner / reviewer / agent / verifier。administrator は人間のみ。
+- **最上位の信頼境界は帯域外**: 初期化、主体・トークン、リポジトリ登録は管理 CLI（DB 直接）だけで行い、API・MCP からは操作できない。
+- 証跡は verifier ロールの主体か、Governance 内蔵の検証器（`dt-check`。固定バージョンの dt を Governance 側で実行し、対象リポジトリのスクリプトは実行しない）だけが記録できる。
+- SQLite DB は AI の作業ツリーの外に置く（`GOVERNANCE_DB`）。
+
+## 8. 標準ポリシー
+
+`governance/domain/standard-policies.ts`: baseline、policy-protection（初期化時に有効）、domain-integrity、monetary-integrity、privacy、external-integration、architecture。追加の有効化は ChangeSet（policy.put + binding.put）で、policy-protection により人間の管理者承認が必要。
+
+## 9. 検証の状況（事実のみ）
+
+| 対象 | 方法 | 状態 |
+|---|---|---|
+| ChangeSet 状態機械と事前条件 | `dt check`（静的）＋ DT 生成コントラクトテスト 60 件＋モデルベーステスト（fast-check、seed 固定） | 実行・通過 |
+| 解決の束の性質（可換・結合・冪等・単調、緩和の健全性） | fast-check PBT | 実行・通過。証明ではない |
+| ユースケース（自己承認拒否、fingerprint 束縛、Stale、緩和検出、fail closed、スコープ移行、部分反映、回復権限ほか） | vitest（インメモリ） | 実行・通過 |
+| SQLite・Ajv・Git・dt の実アダプタ | 統合テスト | 実行・通過 |
+| HTTP＋MCP＋管理 CLI のエンドツーエンド、Governance 自身のリポジトリでのドッグフーディング | `tests/e2e` | 実行・通過 |
+| 依存規則 | dependency-cruiser（違反検出をプローブで確認済み） | CI で実行 |
+| TLA+ 等による網羅的モデル検査 | `dt verify` は DomainTrail 0.17.1 で「TLA+ rule verification is not available yet」 | **未検証** |
+
+## 10. 既知の制約・未実装
+
+- DT 要素の改名は検出しない（削除＋新規として扱い、旧スコープに Binding があれば `scope.migrate` するまでブロック）。
+- `dt:*` スコープの移行は Binding の付け替えのみ。split は Binding を複製する。
+- 承認の取り消し、ChangeSet のコメントは未実装。
+- verifier ロールは任意の check 名の証跡を記録できる（check ごとの検証器の割当は未実装）。CI 等の外部検証器の信頼は主体の発行で管理する。
+- 管理者が 1 人だけだと、その人が提案した Policy 変更は自己承認できない（設計どおり）。2 人目の人間の管理者を管理 CLI で追加する。
+- Policy・Binding のライフサイクル自体は DomainTrail で未モデル化（ChangeSet のみモデル化）。
+- 承認・反映の観測はポーリング（`observe_publication`）。Webhook はない。
+- `node:sqlite` は Node 22 で実験的機能。

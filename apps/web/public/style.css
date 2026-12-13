@@ -33,3 +33,4 @@ button.act.danger { border-color: var(--bad); background: #fff; color: var(--bad
 #toast { position: fixed; bottom: 16px; right: 16px; max-width: 520px; }
 #toast div { background: var(--fg); color: #fff; padding: 8px 12px; border-radius: 6px; margin-top: 6px; white-space: pre-wrap; }
 #toast div.bad { background: var(--bad); }
+.scroll { overflow: auto; }

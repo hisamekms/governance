@@ -87,7 +87,7 @@ async function viewOverview() {
     h('h2', {}, `スコープ (governance revision ${revision})`),
     h('div', { class: 'card tree' }, tree('')),
     h('h2', {}, 'スコープ × 定義タイプ（update / impact unknown の実効ポリシー）'),
-    h('div', { style: 'overflow:auto' }, h('table', { class: 'matrix' },
+    h('div', { class: 'scroll' }, h('table', { class: 'matrix' },
       h('tr', {}, h('th', {}, 'scope'), matrix.definitionTypes.map((t) => h('th', {}, t))),
       matrix.scopes.map((s) => h('tr', {}, h('td', {}, h('code', {}, scopeKey(s.ref))),
         matrix.definitionTypes.map((t) => h('td', {}, effectSummary(cell.get(`${scopeKey(s.ref)}|${t}`)))))))),
