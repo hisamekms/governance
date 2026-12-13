@@ -23,10 +23,18 @@ if (!id || !token) {
   process.exit(2);
 }
 const api = async (method, path, body) => {
-  const r = await fetch(url + path, { method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  const json = await r.json();
-  if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${json.message}`);
-  return json;
+  // A keep-alive connection can be closed by the server while a long check runs: retry once on a fresh one.
+  // Re-sending is safe here: a duplicate evidence record for the same fingerprint changes nothing.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const r = await fetch(url + path, { method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      const json = await r.json();
+      if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${json.message}`);
+      return json;
+    } catch (e) {
+      if (attempt >= 2 || !(e instanceof TypeError)) throw e;
+    }
+  }
 };
 
 const ROOT = resolve(import.meta.dirname, '..', '..');

@@ -11,6 +11,9 @@ const port = Number(process.env.GOVERNANCE_PORT ?? 4600);
 const host = process.env.GOVERNANCE_HOST ?? '127.0.0.1';
 const app = compose(db);
 const server = createApiServer(app);
+// Keep idle connections longer than typical client pauses (Node's default of 5 s drops them under long CI runs).
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
 server.listen(port, host, () => console.log(`governance backend on http://${host}:${port} (repositories: ${app.repositories.map((r) => r.id).join(', ') || 'none'})`));
 const stop = () => server.close(() => (app.close(), process.exit(0)));
 process.on('SIGINT', stop);
