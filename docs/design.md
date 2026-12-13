@@ -99,6 +99,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 | ユースケース（自己承認拒否、fingerprint 束縛、Stale、緩和検出、fail closed、スコープ移行、部分反映、回復権限ほか） | vitest（インメモリ） | 実行・通過 |
 | SQLite・Ajv・Git・dt の実アダプタ | 統合テスト | 実行・通過 |
 | HTTP＋MCP＋管理 CLI のエンドツーエンド、Governance 自身のリポジトリでのドッグフーディング | `tests/e2e` | 実行・通過 |
+| 運用シナリオ（ビルド済みのバックエンド・stdio の MCP サーバ・管理 CLI を実プロセスで起動し、提案〜反映、不正の拒否、Stale、ポリシー有効化と緩和、マージ／squash の反映証明、回復・放棄、改名検出の 51 項目） | `tests/e2e/scenario.test.ts` | 実行・通過 |
 | 依存規則 | dependency-cruiser（違反検出をプローブで確認済み） | CI で実行 |
 | TLA+ 等による網羅的モデル検査 | `dt verify` は DomainTrail 0.17.1 で「TLA+ rule verification is not available yet」 | **未検証** |
 
