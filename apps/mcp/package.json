@@ -4,7 +4,15 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": { "source": "./src/index.ts", "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
-  "dependencies": {"@governance/contracts": "0.1.0", "@modelcontextprotocol/sdk": "^1.32.0"}
+  "dependencies": {
+    "@governance/contracts": "0.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "zod": "^3.25.76"
+  }
 }

@@ -1,0 +1,240 @@
+// The main invariants of change management, exercised through the use cases with in-memory adapters.
+import { beforeEach, describe, expect, test } from 'vitest';
+import type { AssessedChange, ChangeItem, ScopeNode, ScopeRef } from '@governance/contracts';
+import { ROOT_SCOPE } from '../../governance/index.js';
+import { testDeps } from '../../testing/in-memory.js';
+import { bootstrap } from './bootstrap.js';
+import { ChangeSetService } from './change-sets.js';
+import type { Actor } from './ports.js';
+
+const agent: Actor = { id: 'agent.a', kind: 'agent', roles: ['agent'] };
+const otherAgent: Actor = { id: 'agent.b', kind: 'agent', roles: ['agent', 'reviewer'] };
+const adminAgent: Actor = { id: 'agent.rogue', kind: 'agent', roles: ['agent', 'administrator', 'reviewer'] };
+const admin: Actor = { id: 'alice', kind: 'human', roles: ['administrator', 'domain_owner', 'reviewer'] };
+const verifier: Actor = { id: 'ci', kind: 'service', roles: ['verifier'] };
+const ctx: ScopeRef = { provider: 'dt', namespace: 'context', externalId: 'Billing' };
+const agg: ScopeRef = { provider: 'dt', namespace: 'aggregate', externalId: 'Billing.Invoice' };
+const dtScopes: ScopeNode[] = [
+  { ref: ctx, parent: ROOT_SCOPE, label: 'Billing' },
+  { ref: agg, parent: ctx, label: 'Invoice' },
+];
+const latency = (id: string, key = 'checkout', payload: unknown = { target: 'checkout', percentile: 99, maximumMs: 300 }): ChangeItem => ({
+  op: 'definition.put',
+  definition: { id, type: 'application.latency', key, scope: agg, schemaVersion: 1, retention: 'persistent', payload },
+  expectedRevision: null,
+});
+const sha = (c: string) => c.repeat(40);
+
+let deps: ReturnType<typeof testDeps>;
+let svc: ChangeSetService;
+beforeEach(() => {
+  deps = testDeps();
+  deps.discovery.scopes = dtScopes;
+  bootstrap(deps.repo, { actor: 'alice' });
+  svc = new ChangeSetService(deps);
+});
+
+async function proposeAndEvaluate(items: ChangeItem[], external?: { repository: string; base: string; candidate: string }[]) {
+  const cs = svc.propose(agent, { title: 't', items, ...(external ? { external } : {}) });
+  return svc.evaluate(agent, cs.id);
+}
+
+describe('typed definitions', () => {
+  test('an agent proposes, an independent agent reviews, and the change set commits atomically', async () => {
+    const cs = await proposeAndEvaluate([latency('lat.checkout')]);
+    expect(cs.evaluation!.blockers).toEqual([]);
+    expect(cs.evaluation!.obligations.map((o) => o.id)).toEqual(['approval:reviewer']);
+    await expect(svc.authorize(agent, cs.id)).rejects.toThrow(/ObligationsUnmet/);
+    expect(() => svc.approve(agent, cs.id, { fingerprint: cs.evaluation!.fingerprint, role: 'reviewer' })).toThrow(/does not hold the role/);
+    svc.approve(otherAgent, cs.id, { fingerprint: cs.evaluation!.fingerprint, role: 'reviewer' });
+    const done = await svc.authorize(agent, cs.id);
+    expect(done.state).toBe('Committed');
+    const ws = deps.repo.loadWorkspace();
+    expect(ws.revision).toBe(2);
+    expect(ws.definitions.definitions.get('lat.checkout')?.state).toBe('active');
+    expect(deps.repo.history().map((h) => h.action)).toEqual(['bootstrap', 'propose', 'evaluate', 'approve', 'authorize', 'commit']);
+  });
+
+  test('an invalid payload is rejected (blocker)', async () => {
+    const cs = await proposeAndEvaluate([latency('lat.bad', 'bad', { fail: true })]);
+    expect(cs.evaluation!.blockers.join()).toMatch(/lat.bad: \/ is invalid/);
+  });
+
+  test('two canonical definitions of the same thing are refused', async () => {
+    const cs = await proposeAndEvaluate([latency('lat.one'), latency('lat.two')]);
+    expect(cs.evaluation!.blockers.join()).toMatch(/both canonical/);
+  });
+
+  test('a DomainTrail-represented type cannot be stored as typed JSON', async () => {
+    const item: ChangeItem = { op: 'definition.put', definition: { id: 'inv', type: 'business.invariant', key: 'x', scope: agg, schemaVersion: 1, retention: 'persistent', payload: {} }, expectedRevision: null };
+    const cs = await proposeAndEvaluate([item]);
+    expect(cs.evaluation!.blockers.join()).toMatch(/canonical in domaintrail/);
+  });
+
+  test('a schema version change needs the migration of existing definitions in the same change set', async () => {
+    const first = await proposeAndEvaluate([latency('lat.checkout')]);
+    svc.approve(otherAgent, first.id, { fingerprint: first.evaluation!.fingerprint, role: 'reviewer' });
+    await svc.authorize(agent, first.id);
+    const type = deps.repo.loadWorkspace().definitions.types.get('application.latency')!;
+    const v2 = deps.repo.loadWorkspace().definitions.schemas.get('application.latency@1')!;
+    const bump: ChangeItem[] = [
+      { op: 'schema.register', schema: { ...v2, version: 2 } },
+      { op: 'definition_type.put', definitionType: { id: type.id, subject: type.subject, semantics: type.semantics, representation: type.representation, schema: { id: type.id, version: 2 }, description: type.description }, expectedRevision: 1 },
+    ];
+    const unmigrated = await proposeAndEvaluate(bump);
+    expect(unmigrated.evaluation!.blockers.join()).toMatch(/schema version 1 is not the current version 2/);
+    const migrated = await proposeAndEvaluate([...bump, { ...latency('lat.checkout'), expectedRevision: 1, definition: { ...(latency('lat.checkout') as Extract<ChangeItem, { op: 'definition.put' }>).definition, schemaVersion: 2 } }]);
+    expect(migrated.evaluation!.blockers).toEqual([]);
+    expect(migrated.evaluation!.obligations.find((o) => o.id === 'approval:administrator')?.humanOnly).toBe(true);
+  });
+});
+
+describe('approvals, evidence and staleness', () => {
+  test('an agent holding the administrator role cannot meet a human-only obligation', async () => {
+    const cs = await proposeAndEvaluate([{ op: 'binding.remove', id: 'root-baseline', expectedRevision: 1 }]);
+    const fp = cs.evaluation!.fingerprint;
+    svc.approve(adminAgent, cs.id, { fingerprint: fp, role: 'administrator' });
+    await expect(svc.authorize(agent, cs.id)).rejects.toThrow(/ObligationsUnmet/);
+    svc.approve(admin, cs.id, { fingerprint: fp, role: 'administrator' });
+    expect((await svc.authorize(agent, cs.id)).state).toBe('Committed');
+  });
+
+  test('removing a binding is detected as a relaxation and needs a human administrator', async () => {
+    const cs = await proposeAndEvaluate([{ op: 'binding.remove', id: 'root-baseline', expectedRevision: 1 }]);
+    expect(cs.evaluation!.relaxations.length).toBeGreaterThan(0);
+    expect(cs.evaluation!.obligations.find((o) => o.id === 'approval:administrator')?.reasons.join()).toMatch(/relaxes the effective policy/);
+  });
+
+  test('the proposer cannot approve its own change, even with the role', async () => {
+    const proposer: Actor = { id: 'bob', kind: 'human', roles: ['agent', 'reviewer'] };
+    const cs = svc.propose(proposer, { title: 't', items: [latency('lat.x')] });
+    const e = await svc.evaluate(proposer, cs.id);
+    expect(() => svc.approve(proposer, cs.id, { fingerprint: e.evaluation!.fingerprint, role: 'reviewer' })).toThrow(/SelfApproval/);
+  });
+
+  test('an approval for another fingerprint is refused', async () => {
+    const cs = await proposeAndEvaluate([latency('lat.x')]);
+    expect(() => svc.approve(otherAgent, cs.id, { fingerprint: 'f'.repeat(64), role: 'reviewer' })).toThrow(/FingerprintMismatch/);
+  });
+
+  test('only verifiers submit evidence, and only for the current fingerprint', async () => {
+    deps.discovery.heads.set('app', sha('a'));
+    deps.discovery.assessments.set(sha('b'), { changes: [{ ref: 'app:src/x.ts', target: 'implementation', operation: 'update', impact: 'unknown', scope: agg, source: 'git', detail: 'M src/x.ts' }] });
+    const cs = await proposeAndEvaluate([], [{ repository: 'app', base: sha('a'), candidate: sha('b') }]);
+    expect(cs.evaluation!.obligations.map((o) => o.id)).toEqual(['approval:reviewer', 'check:build', 'check:unit-tests']);
+    const fp = cs.evaluation!.fingerprint;
+    expect(() => svc.recordEvidence(agent, cs.id, { fingerprint: fp, check: 'build', passed: true, detail: '' })).toThrow(/verifier/);
+    expect(() => svc.recordEvidence(verifier, cs.id, { fingerprint: 'e'.repeat(64), check: 'build', passed: true, detail: '' })).toThrow(/FingerprintMismatch/);
+    svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check: 'build', passed: true, detail: 'ok' });
+    svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check: 'unit-tests', passed: false, detail: '1 failed' });
+    svc.approve(otherAgent, cs.id, { fingerprint: fp, role: 'reviewer' });
+    expect(svc.completion(cs.id).unmet.map((o) => o.id)).toEqual(['check:unit-tests']);
+    await expect(svc.authorize(agent, cs.id)).rejects.toThrow(/ObligationsUnmet/);
+  });
+
+  test('a change set evaluated before another commit becomes stale, and its approvals do not carry over', async () => {
+    const cs = await proposeAndEvaluate([latency('lat.x')]);
+    svc.approve(otherAgent, cs.id, { fingerprint: cs.evaluation!.fingerprint, role: 'reviewer' });
+    deps.repo.bumpRevision();
+    await expect(svc.authorize(agent, cs.id)).rejects.toThrow(/stale/);
+    expect(svc.get(cs.id).state).toBe('Stale');
+    const again = await svc.evaluate(agent, cs.id);
+    expect(again.approvals).toEqual([]);
+    expect(again.evaluation!.fingerprint).not.toBe(cs.evaluation!.fingerprint);
+    await expect(svc.authorize(agent, cs.id)).rejects.toThrow(/ObligationsUnmet/);
+  });
+
+  test('a revised change set loses its evaluation; approvals are never reused', async () => {
+    const cs = svc.propose(agent, { title: 't', items: [latency('lat.x')] });
+    const revised = svc.revise(agent, cs.id, { items: [latency('lat.y')] });
+    expect(revised.evaluation).toBeNull();
+    expect(() => svc.revise(otherAgent, cs.id, { items: [] })).toThrow(/only the proposer/);
+  });
+});
+
+describe('policies inside the change set', () => {
+  test('relaxing a policy in the same change set does not lift its constraints from the other changes', async () => {
+    deps.discovery.heads.set('app', sha('a'));
+    deps.discovery.assessments.set(sha('c'), { changes: [{ ref: 'app:src/x.ts', target: 'implementation', operation: 'update', impact: 'unknown', scope: agg, source: 'git', detail: '' }] });
+    const relaxBaseline: ChangeItem = { op: 'policy.put', policy: { id: 'baseline', title: 'Baseline', rules: [] }, expectedRevision: 1 };
+    const cs = await proposeAndEvaluate([relaxBaseline], [{ repository: 'app', base: sha('a'), candidate: sha('c') }]);
+    const ids = cs.evaluation!.obligations.map((o) => o.id);
+    expect(ids).toContain('check:build'); // from the policy as it is before the change
+    expect(ids).toContain('approval:administrator');
+    expect(cs.evaluation!.relaxations.length).toBeGreaterThan(0);
+  });
+
+  test('without any applicable policy, nothing is allowed (fail closed)', async () => {
+    const cs = await proposeAndEvaluate([
+      { op: 'binding.remove', id: 'root-baseline', expectedRevision: 1 },
+      { op: 'binding.remove', id: 'root-policy-protection', expectedRevision: 1 },
+      latency('lat.x'),
+    ]);
+    expect(cs.evaluation!.blockers.join()).toMatch(/no applicable policy/);
+  });
+});
+
+describe('scopes', () => {
+  test('a model change that removes a bound scope is blocked until the binding is migrated', async () => {
+    const bind: ChangeItem = { op: 'binding.put', binding: { id: 'b-invoice', policyId: 'baseline', target: agg, includeDescendants: true }, expectedRevision: null };
+    const first = await proposeAndEvaluate([bind]);
+    svc.approve(admin, first.id, { fingerprint: first.evaluation!.fingerprint, role: 'administrator' });
+    expect((await svc.authorize(agent, first.id)).state).toBe('Committed');
+
+    const renamed: AssessedChange = { ref: 'app:dt:Billing.Invoice#structure', target: 'model', operation: 'delete', impact: 'breaking', scope: agg, definitionType: 'business.structure', source: 'domaintrail', detail: 'removed' };
+    const bill: ScopeRef = { provider: 'dt', namespace: 'aggregate', externalId: 'Billing.Bill' };
+    deps.discovery.heads.set('app', sha('a'));
+    deps.discovery.assessments.set(sha('d'), { changes: [renamed], scopesAfter: [dtScopes[0]!, { ref: bill, parent: ctx, label: 'Bill' }] });
+    const external = [{ repository: 'app', base: sha('a'), candidate: sha('d') }];
+    const blocked = await proposeAndEvaluate([], external);
+    expect(blocked.evaluation!.blockers.join()).toMatch(/binding b-invoice targets unknown scope dt:aggregate:Billing.Invoice/);
+
+    const migrated = await proposeAndEvaluate([{ op: 'scope.migrate', from: agg, to: [bill] }], external);
+    expect(migrated.evaluation!.blockers).toEqual([]);
+    expect(migrated.evaluation!.obligations.some((o) => o.id === 'approval:administrator')).toBe(true);
+  });
+
+  test('gov scopes are created and moved through change sets; other providers cannot be written', async () => {
+    const cs = await proposeAndEvaluate([{ op: 'scope.put', scope: { ref: { provider: 'dt', namespace: 'context', externalId: 'X' }, parent: ROOT_SCOPE, label: 'X' } }]);
+    expect(cs.evaluation!.blockers.join()).toMatch(/only gov scopes/);
+  });
+});
+
+describe('publication', () => {
+  async function authorizedExternal() {
+    deps.discovery.heads.set('app', sha('a'));
+    deps.discovery.heads.set('lib', sha('1'));
+    deps.discovery.assessments.set(sha('b'), { changes: [{ ref: 'app:README.md', target: 'implementation', operation: 'update', impact: 'unknown', scope: ROOT_SCOPE, source: 'git', detail: '' }] });
+    deps.discovery.assessments.set(sha('2'), { changes: [] });
+    const cs = await proposeAndEvaluate([latency('lat.pub')], [{ repository: 'app', base: sha('a'), candidate: sha('b') }, { repository: 'lib', base: sha('1'), candidate: sha('2') }]);
+    const fp = cs.evaluation!.fingerprint;
+    svc.approve(otherAgent, cs.id, { fingerprint: fp, role: 'reviewer' });
+    for (const check of ['build', 'unit-tests']) svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check, passed: true, detail: '' });
+    const auth = await svc.authorize(agent, cs.id);
+    expect(auth.state).toBe('Authorized');
+    expect(svc.beginPublication(agent, cs.id).state).toBe('Publishing');
+    return cs.id;
+  }
+
+  test('partial publication is detected and never committed', async () => {
+    const id = await authorizedExternal();
+    expect((await svc.observePublication(agent, id)).state).toBe('Publishing'); // nothing moved yet
+    deps.discovery.heads.set('app', sha('b'));
+    expect((await svc.observePublication(agent, id)).state).toBe('PublicationIncomplete');
+    expect(deps.repo.loadWorkspace().definitions.definitions.has('lat.pub')).toBe(false);
+    deps.discovery.heads.set('lib', sha('2'));
+    expect((await svc.observePublication(agent, id)).state).toBe('Committed');
+    expect(deps.repo.loadWorkspace().definitions.definitions.has('lat.pub')).toBe(true);
+  });
+
+  test('if Governance changed after authorization, a completed publication requires recovery', async () => {
+    const id = await authorizedExternal();
+    deps.discovery.heads.set('app', sha('b'));
+    deps.discovery.heads.set('lib', sha('2'));
+    deps.repo.bumpRevision();
+    const r = await svc.observePublication(agent, id);
+    expect(r.state).toBe('RecoveryRequired');
+    await expect(svc.recover(adminAgent, id)).rejects.toThrow(/human administrator/);
+    expect((await svc.recover(admin, id)).state).toBe('Committed');
+  });
+});

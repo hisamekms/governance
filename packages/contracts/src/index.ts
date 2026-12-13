@@ -382,3 +382,4 @@ export const jsonSchemas = {
   Principal, HistoryEntry, ApiError,
 } as const;
 export const toJsonSchema = (schema: TSchema): Record<string, unknown> => JSON.parse(JSON.stringify(schema)) as Record<string, unknown>;
+export type { TSchema } from 'typebox';

@@ -74,6 +74,8 @@ export interface GovernanceRepository {
     next: Omit<WorkspaceState, 'revision'>,
     audit: readonly AuditEntry[],
   ): { revision: number };
+  /** Write the first state of an empty workspace; refuses when the workspace already has one. */
+  initializeWorkspace(state: Omit<WorkspaceState, 'revision'>, audit: AuditEntry): number;
   history(filter?: { changeSetId?: string; limit?: number }): HistoryEntry[];
   definitionHistory(id: string): unknown[];
 }

@@ -5,3 +5,4 @@ export * from './domain/resolver.js';
 export * from './domain/impact-analysis.js';
 export * from './domain/records.js';
 export * from './domain/standard-policies.js';
+export * from './application/policy-queries.js';
