@@ -1,0 +1,1 @@
+{"name":"governance-mvp","private":true,"type":"module","scripts":{"build":"tsc -p tsconfig.json","test":"npm run build && node --test tests/*.test.mjs"},"devDependencies":{"typescript":"^5.8.3"},"optionalDependencies":{"ajv":"^8.17.1","@sinclair/typebox":"^0.34.0"}}
