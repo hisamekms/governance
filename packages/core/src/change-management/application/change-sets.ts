@@ -166,6 +166,9 @@ export class ChangeSetService {
 
   private recordEvidenceAs(actor: Actor, id: string, req: EvidenceRequest): ChangeSetRecord {
     this.requireRole(actor, ['verifier'], 'submitting evidence');
+    const builtIn = this.deps.verifiers.some((v) => v.principalId === actor.id && v.checks.includes(req.check));
+    if (!builtIn && !this.deps.repo.verifiersFor(req.check).includes(actor.id))
+      throw new GovernanceError('forbidden', `${actor.id} is not assigned to verify ${req.check}; an administrator assigns verifiers out of band (admin verifier-assign)`);
     const r = this.load(id);
     this.ensureNotOutdated(r);
     const submitted = {

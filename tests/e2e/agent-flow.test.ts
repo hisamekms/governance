@@ -89,6 +89,9 @@ beforeAll(async () => {
   admin('principal-add', '--id', 'ci', '--kind', 'service', '--roles', 'verifier');
   for (const id of ['agent-a', 'agent-b', 'ci']) tokens[id] = admin('token', '--id', id)[0]!;
   expect(() => admin('principal-add', '--id', 'bot', '--kind', 'agent', '--roles', 'administrator')).toThrow(/only a human/);
+  for (const check of ['build', 'unit-tests']) admin('verifier-assign', '--check', check, '--id', 'ci');
+  expect(() => admin('verifier-assign', '--check', 'dt-check', '--id', 'ci')).toThrow(/built-in/);
+  expect(() => admin('verifier-assign', '--check', 'build', '--id', 'agent-b')).toThrow(/verifier role/);
   admin('repo-add', '--id', 'app', '--path', repoPath, '--model-root', '.', '--rule', 'src/billing/**=dt:context:Billing');
 
   app = compose(join(dir, 'gov.db'));
@@ -153,6 +156,8 @@ describe('agent workflow over MCP and HTTP', () => {
     await json('agent-b', 'POST', `/api/change-sets/${id}/approvals`, { fingerprint, role: 'reviewer' });
     // Evidence bound to another fingerprint is refused.
     expect((await http('ci', 'POST', `/api/change-sets/${id}/evidence`, { fingerprint: 'a'.repeat(64), check: 'build', passed: true, detail: 'x' })).status).toBe(409);
+    // ci is trusted for build and unit-tests only.
+    expect((await http('ci', 'POST', `/api/change-sets/${id}/evidence`, { fingerprint, check: 'dt-check', passed: true, detail: 'x' })).status).toBe(403);
     for (const check of ['build', 'unit-tests']) await json('ci', 'POST', `/api/change-sets/${id}/evidence`, { fingerprint, check, passed: true, detail: 'ci run' });
 
     const completion = (await a.call('check_completion', { changeSetId: id })).value;

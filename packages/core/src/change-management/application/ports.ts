@@ -79,6 +79,8 @@ export interface GovernanceRepository {
   initializeWorkspace(state: Omit<WorkspaceState, 'revision'>, audit: AuditEntry): number;
   history(filter?: { changeSetId?: string; limit?: number }): HistoryEntry[];
   definitionHistory(id: string): unknown[];
+  /** Principals trusted to report the result of a check (configured out of band, like principals themselves). */
+  verifiersFor(check: string): readonly string[];
 }
 
 /** The scopes a provider owns, at a revision (e.g. the DomainTrail model at a commit). */

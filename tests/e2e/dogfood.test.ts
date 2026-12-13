@@ -35,6 +35,8 @@ beforeAll(() => {
   execFileSync('git', ['init', '-q', '-b', 'main', repoPath]);
   commitAll('snapshot');
   admin('init', '--admin', 'alice', '--policies', 'baseline,policy-protection,architecture');
+  admin('principal-add', '--id', 'ci', '--kind', 'service', '--roles', 'verifier');
+  for (const check of ['build', 'unit-tests', 'dependency-rules']) admin('verifier-assign', '--check', check, '--id', 'ci');
   admin('repo-add', '--id', 'governance', '--path', repoPath, '--model-root', '.',
     '--rule', 'packages/core/src/change-management/**=dt:context:ChangeManagement', '--tests', '**/*.test.ts', '--tests', 'tests/**');
   app = compose(join(dir, 'gov.db'));

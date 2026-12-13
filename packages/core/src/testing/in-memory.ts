@@ -25,6 +25,14 @@ export class InMemoryRepository implements GovernanceRepository {
   readonly audit: (AuditEntry & { revision: number })[] = [];
   readonly definitionRevisions: { id: string; body: unknown }[] = [];
 
+  private readonly checkVerifiers = new Map<string, Set<string>>();
+  assignVerifier(check: string, principal: string) {
+    this.checkVerifiers.set(check, new Set([...(this.checkVerifiers.get(check) ?? []), principal]));
+  }
+  verifiersFor(check: string): readonly string[] {
+    return [...(this.checkVerifiers.get(check) ?? [])];
+  }
+
   loadWorkspace(): WorkspaceState {
     return clone(this.ws);
   }

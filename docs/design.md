@@ -81,7 +81,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - 主体・ロールは認証（Bearer トークン、SHA-256 ハッシュで保存）からのみ決まる。MCP ツールに identity・role の入力はない（approve の `role` は「自分のどのロールで承認するか」で、サーバ側で保有を検査）。
 - ロール: administrator / domain_owner / reviewer / agent / verifier。administrator は人間のみ。
 - **最上位の信頼境界は帯域外**: 初期化、主体・トークン、リポジトリ登録は管理 CLI（DB 直接）だけで行い、API・MCP からは操作できない。
-- 証跡は verifier ロールの主体か、Governance 内蔵の検証器（`dt-check`。固定バージョンの dt を Governance 側で実行し、対象リポジトリのスクリプトは実行しない）だけが記録できる。
+- 証跡を記録できるのは、その検証項目に割り当てられた verifier ロールの主体（管理 CLI の `verifier-assign` で帯域外に設定）と、Governance 内蔵の検証器（`dt-check`。固定バージョンの dt を Governance 側で実行し、対象リポジトリのスクリプトは実行しない）だけ。割り当てのない検証項目の証跡は誰からも受け付けない（fail closed）。内蔵の検証項目には外部主体を割り当てられない。
 - SQLite DB は AI の作業ツリーの外に置く（`GOVERNANCE_DB`）。
 
 ## 8. 標準ポリシー
@@ -105,7 +105,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - DT 要素の改名は検出しない（削除＋新規として扱い、旧スコープに Binding があれば `scope.migrate` するまでブロック）。
 - `dt:*` スコープの移行は Binding の付け替えのみ。split は Binding を複製する。
 - 承認の取り消し、ChangeSet のコメントは未実装。
-- verifier ロールは任意の check 名の証跡を記録できる（check ごとの検証器の割当は未実装）。CI 等の外部検証器の信頼は主体の発行で管理する。
+- 同じ fingerprint・検証項目に成功と失敗の証跡が両方あれば、成功が 1 つあれば充足とみなす（CI の再実行を許すため）。
 - 管理者が 1 人だけだと、その人が提案した Policy 変更は自己承認できない（設計どおり）。2 人目の人間の管理者を管理 CLI で追加する。
 - Policy・Binding のライフサイクル自体は DomainTrail で未モデル化（ChangeSet のみモデル化）。
 - 承認・反映の観測はポーリング（`observe_publication`）。Webhook はない。

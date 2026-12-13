@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { PRINCIPAL_KINDS, ROLES, parseScopeKey, type PrincipalKind, type Role, type ScopeRef } from '@governance/contracts';
 import { ChangeManagement, Governance } from '@governance/core';
-import { SqliteGovernanceRepository, newToken, tokenHash, type RepositoryConfig } from '@governance/infrastructure';
+import { BUILT_IN_CHECKS, SqliteGovernanceRepository, newToken, tokenHash, type RepositoryConfig } from '@governance/infrastructure';
 
 const USAGE = `governance admin <command> --db <path> [options]
   init            --admin <id> [--name <display>] [--policies baseline,policy-protection]
@@ -12,6 +12,9 @@ const USAGE = `governance admin <command> --db <path> [options]
   token           --id <principal>            (prints a new token once)
   revoke          --id <principal>            (revokes all tokens, deactivates)
   principals
+  verifier-assign   --check <name> --id <principal>   (trust a verifier's results for one check)
+  verifier-unassign --check <name> --id <principal>
+  verifiers
   repo-add        --id <id> --path <dir> [--ref refs/heads/main] [--model-root .] [--mount <scopeKey>]
                   [--rule 'glob=scopeKey']... [--tests 'glob']...`;
 
@@ -22,7 +25,7 @@ export function runAdmin(argv: readonly string[], out: (s: string) => void = con
     options: {
       db: { type: 'string' }, admin: { type: 'string' }, name: { type: 'string' }, policies: { type: 'string' },
       id: { type: 'string' }, kind: { type: 'string' }, roles: { type: 'string' }, path: { type: 'string' }, ref: { type: 'string' },
-      'model-root': { type: 'string' }, mount: { type: 'string' }, rule: { type: 'string', multiple: true }, tests: { type: 'string', multiple: true },
+      'model-root': { type: 'string' }, check: { type: 'string' }, mount: { type: 'string' }, rule: { type: 'string', multiple: true }, tests: { type: 'string', multiple: true },
     },
   });
   if (!command || !values.db) {
@@ -84,6 +87,29 @@ export function runAdmin(argv: readonly string[], out: (s: string) => void = con
       }
       case 'principals':
         for (const p of repo.listPrincipals()) out(`${p.id}\t${p.kind}\t${p.roles.join(',')}\t${p.active ? 'active' : 'inactive'}`);
+        return 0;
+      case 'verifier-assign': {
+        const check = need(values.check, 'check');
+        const id = need(values.id, 'id');
+        if (!/^[a-z][a-z0-9-]{0,63}$/.test(check)) throw new Error(`invalid check name ${check}`);
+        if (BUILT_IN_CHECKS.includes(check)) throw new Error(`${check} is reported only by Governance's built-in verifier`);
+        const p = repo.getPrincipal(id);
+        if (!p?.active || !p.roles.includes('verifier')) throw new Error(`${id} is not an active principal with the verifier role`);
+        repo.assignVerifier(check, id);
+        audit('verifier-assigned', { check, principal: id });
+        out(`${id} verifies ${check}`);
+        return 0;
+      }
+      case 'verifier-unassign': {
+        const check = need(values.check, 'check');
+        const id = need(values.id, 'id');
+        repo.unassignVerifier(check, id);
+        audit('verifier-unassigned', { check, principal: id });
+        out(`${id} no longer verifies ${check}`);
+        return 0;
+      }
+      case 'verifiers':
+        for (const a of repo.verifierAssignments()) out(`${a.check}\t${a.principal}`);
         return 0;
       case 'repo-add': {
         const scope = (key: string): ScopeRef => {

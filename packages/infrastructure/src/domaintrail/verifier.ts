@@ -4,6 +4,9 @@ import type { ExternalCandidate } from '@governance/contracts';
 import type { ChangeManagement } from '@governance/core';
 import type { GitChangeDiscovery } from '../git/discovery.js';
 
+/** Checks only Governance's own verifiers report; no external principal can be assigned to them. */
+export const BUILT_IN_CHECKS: readonly string[] = ['dt-check'];
+
 export class DtCheckVerifier implements ChangeManagement.VerificationProvider {
   readonly principalId = 'system.dt-check';
   readonly checks = ['dt-check'] as const;

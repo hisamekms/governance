@@ -31,6 +31,7 @@ beforeEach(() => {
   deps = testDeps();
   deps.discovery.scopes = dtScopes;
   bootstrap(deps.repo, { actor: 'alice' });
+  for (const check of ['build', 'unit-tests']) deps.repo.assignVerifier(check, 'ci');
   svc = new ChangeSetService(deps);
 });
 
@@ -125,6 +126,10 @@ describe('approvals, evidence and staleness', () => {
     const fp = cs.evaluation!.fingerprint;
     expect(() => svc.recordEvidence(agent, cs.id, { fingerprint: fp, check: 'build', passed: true, detail: '' })).toThrow(/verifier/);
     expect(() => svc.recordEvidence(verifier, cs.id, { fingerprint: 'e'.repeat(64), check: 'build', passed: true, detail: '' })).toThrow(/FingerprintMismatch/);
+    // A verifier speaks only for the checks it is assigned to; an unassigned check has no trusted verifier at all.
+    const otherVerifier: Actor = { id: 'scanner', kind: 'service', roles: ['verifier'] };
+    expect(() => svc.recordEvidence(otherVerifier, cs.id, { fingerprint: fp, check: 'build', passed: true, detail: '' })).toThrow(/not assigned/);
+    expect(() => svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check: 'privacy-scan', passed: true, detail: '' })).toThrow(/not assigned/);
     svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check: 'build', passed: true, detail: 'ok' });
     svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check: 'unit-tests', passed: false, detail: '1 failed' });
     svc.approve(otherAgent, cs.id, { fingerprint: fp, role: 'reviewer' });

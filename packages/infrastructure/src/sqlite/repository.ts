@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS change_history (seq INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE TABLE IF NOT EXISTS principals (id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, roles TEXT NOT NULL, active INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, principal_id TEXT NOT NULL REFERENCES principals(id), label TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT);
 CREATE TABLE IF NOT EXISTS repositories (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS check_verifiers (check_name TEXT NOT NULL, principal_id TEXT NOT NULL REFERENCES principals(id), PRIMARY KEY (check_name, principal_id));
 `;
 
 const json = (x: unknown) => JSON.stringify(x);
@@ -216,6 +217,18 @@ export class SqliteGovernanceRepository implements Repo {
   }
   revokeTokens(principalId: string) {
     this.db.prepare('UPDATE tokens SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL').run(this.now(), principalId);
+  }
+  verifiersFor(check: string): readonly string[] {
+    return (this.db.prepare('SELECT principal_id FROM check_verifiers WHERE check_name = ? ORDER BY principal_id').all(check) as { principal_id: string }[]).map((r) => r.principal_id);
+  }
+  assignVerifier(check: string, principalId: string) {
+    this.db.prepare('INSERT OR IGNORE INTO check_verifiers (check_name, principal_id) VALUES (?, ?)').run(check, principalId);
+  }
+  unassignVerifier(check: string, principalId: string) {
+    this.db.prepare('DELETE FROM check_verifiers WHERE check_name = ? AND principal_id = ?').run(check, principalId);
+  }
+  verifierAssignments(): { check: string; principal: string }[] {
+    return (this.db.prepare('SELECT check_name, principal_id FROM check_verifiers ORDER BY check_name, principal_id').all() as { check_name: string; principal_id: string }[]).map((r) => ({ check: r.check_name, principal: r.principal_id }));
   }
   recordAudit(entry: AuditEntry) {
     this.transaction(() => this.audit([entry], this.revision()));
