@@ -4,7 +4,13 @@ const TEST = '(\\.test\\.ts$|/generated/domaintrail/tests/|^tests/)';
 
 module.exports = {
   forbidden: [
-    { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
+    {
+      name: 'no-circular',
+      comment: 'Generated DomainTrail test helpers reference each other type-only across contexts; they are not edited by hand.',
+      severity: 'error',
+      from: { pathNot: '/generated/domaintrail/tests/' },
+      to: { circular: true },
+    },
     {
       name: 'domain-is-pure',
       comment: 'Domain code knows nothing of use cases, adapters, presentation, Node APIs or test doubles.',

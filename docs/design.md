@@ -25,7 +25,7 @@ packages/infrastructure   SQLite・Ajv・Git 差分取得・DomainTrail モデ�
 apps/backend              合成ルート、HTTP API、トークン認証、管理 CLI（帯域外）
 apps/mcp                  MCP サーバ（HTTP API の薄いクライアント。DB に触れない）
 apps/web/public           最小管理 UI（静的、API のみ使用）
-models/                   Governance 自身の DomainTrail モデル
+models/                   Governance 自身の DomainTrail モデル（ChangeSet、Policy・Binding のライフサイクル）
 ```
 
 依存規則は `.dependency-cruiser.cjs` で静的に検査する（CI の `npm run lint:deps`）:
@@ -43,6 +43,7 @@ domain は純粋（application・infra・Node API に依存しない）／他 BC
 ## 4. ポリシー解決
 
 - Policy（再利用可能なルール群）と Binding（Policy をスコープに結ぶ。`includeDescendants`）を分離。
+- Policy と Binding の版と状態の遷移（定義・改訂・廃止、結び付け・結び直し・解除、期待した版による楽観的排他、廃止した Policy の ID は再定義しない）は `models/governance/policy.dt` が正本で、生成コードを `governance/domain/lifecycle.ts` 経由で使う。ルールの内容の解釈（解決・緩和）は domain の TypeScript で行う。Binding を外すと記録は残さず（履歴は監査ログ）、同じ ID は新規として結び直す。
 - Scope は外部プロバイダ参照 `provider:namespace:externalId`。`gov:*` は Governance 自身、`dt:context:*` / `dt:aggregate:*` は DT モデルから都度導出（複製しない）。
 - 解決は束の join（`governance/domain/effect-lattice.ts`）: deny は any、承認は和（human-only が包含）、check は和、representation は積、canonical は一意でなければ conflict、required+optional=required、required+prohibited=conflict、persistent が transient に勝つ。可換・結合・冪等・単調を fast-check の PBT で検証。後勝ちはない。
 - 解決不能（未知スコープ、親欠落、循環、未知・廃止 Policy への Binding、適用 Policy なし）はすべて conflict = fail closed。
@@ -92,7 +93,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 
 | 対象 | 方法 | 状態 |
 |---|---|---|
-| ChangeSet 状態機械と事前条件 | `dt check`（静的）＋ DT 生成コントラクトテスト 60 件＋モデルベーステスト（fast-check、seed 固定） | 実行・通過 |
+| ChangeSet・Policy・Binding の状態機械と事前条件 | `dt check`（静的）＋ DT 生成コントラクトテスト＋モデルベーステスト（fast-check、seed 固定） | 実行・通過 |
 | 解決の束の性質（可換・結合・冪等・単調、緩和の健全性） | fast-check PBT | 実行・通過。証明ではない |
 | ユースケース（自己承認拒否、fingerprint 束縛、Stale、緩和検出、fail closed、スコープ移行、部分反映、回復権限ほか） | vitest（インメモリ） | 実行・通過 |
 | SQLite・Ajv・Git・dt の実アダプタ | 統合テスト | 実行・通過 |
@@ -107,7 +108,6 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - 承認の取り消し、ChangeSet のコメントは未実装。
 - 同じ fingerprint・検証項目に成功と失敗の証跡が両方あれば、成功が 1 つあれば充足とみなす（CI の再実行を許すため）。
 - 管理者が 1 人だけだと、その人が提案した Policy 変更は自己承認できない（設計どおり）。2 人目の人間の管理者を管理 CLI で追加する。
-- Policy・Binding のライフサイクル自体は DomainTrail で未モデル化（ChangeSet のみモデル化）。
 - 承認・反映の観測はポーリング（`observe_publication`）。Webhook はない。
 - main が動いた後の squash マージは内容の同一性を機械的に証明できないため、人間の管理者の回復か放棄が必要。
 - `node:sqlite` は Node 22 で実験的機能。

@@ -3,3 +3,4 @@
 export type { Result, Ok, Err, Decimal, Timestamp, PlainDate, PlainTime, PlainYearMonth, PlainDateTime, ZonedDateTime, TimeZone, Postcondition, TransitionViolation, TransitionValidation, EventContract, SuccessOf, Shape, NoChanges, NoEvents, Outcome, EventOf, Availability, CommandUnavailable, RuleRefused, CommandNotForKind } from './_runtime.js';
 export { parseDate, parseTime, parseYearMonth, parseTimestamp, timestampOf, parseDateTime, parseZonedDateTime, parseTimeZone, instantOf, zonedCompare, ok, err, outcome, eventList, sameOptional, sameList, distinct, parseDecimal, decimalCompare, decimalKey, isAvailable, availableCommands, fromAnyState, decimalAdd, decimalSub, decimalMul, decimalDiv, eventContractViolations } from './_runtime.js';
 export * as ChangeManagement from './ChangeManagement.js';
+export * as Governance from './Governance.js';

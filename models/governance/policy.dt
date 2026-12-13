@@ -1,0 +1,98 @@
+/// 再利用可能な Policy と、それをスコープに結び付ける Binding のライフサイクル。
+/// 実効ポリシーの解決（束の join）は Governance の domain コードで行い、ここでは版と状態の遷移だけを扱う。
+context Governance "統治" {
+  terms {
+    policy: "ポリシー"
+    revision: "版"
+  }
+
+  id PolicyId "Policy ID": String { value.matches("^[a-z][a-z0-9._:-]{0,127}$") }
+  id BindingId "Binding ID": String { value.matches("^[a-z][a-z0-9._:-]{0,127}$") }
+  /// `provider:namespace:externalId` 形式のスコープ参照。
+  primitive ScopeKey "スコープキー": String { value.length > 0 }
+
+  /// 再利用可能なルール群（ルールの内容は Governance の domain コードが解釈する）。改訂は楽観的排他で、廃止後は同じ ID で再定義しない。
+  aggregate Policy "ポリシー" {
+    id: PolicyId
+    revision: Int "版"
+    invariant revisionPositive "版は 1 以上" { revision >= 1 }
+
+    state Active "有効"
+    /// 廃止済み。Binding から参照されていれば解決は fail closed になる。
+    state Retired "廃止"
+
+    create command define(id: PolicyId) "定義する"
+      -> Active
+      changes id = id, revision = 1
+      emits PolicyDefined
+
+    command revise(expectedRevision: Int) "改訂する"
+      Active -> Active
+      requires current "期待した版が現行" { expectedRevision == revision } else RevisionConflict
+      changes revision = before.revision + 1
+      emits PolicyRevised
+
+    command retire(expectedRevision: Int) "廃止する"
+      Active -> Retired
+      requires current "期待した版が現行" { expectedRevision == revision } else RevisionConflict
+      changes revision = before.revision + 1
+      emits PolicyRetired
+  }
+
+  /// Policy をスコープ（とその子孫）に適用する。後勝ちはなく、適用された全 Policy が合成される。
+  aggregate Binding "バインディング" {
+    id: BindingId
+    policy: PolicyId
+    target: ScopeKey "適用先"
+    includeDescendants: Bool "子孫にも適用"
+    revision: Int "版"
+    invariant revisionPositive "版は 1 以上" { revision >= 1 }
+
+    state Bound "適用中"
+    /// 外した。記録は残さず、同じ ID は新規として結び直す。
+    state Removed "解除"
+
+    create command bind(id: BindingId, policy: PolicyId, target: ScopeKey, includeDescendants: Bool) "結び付ける"
+      -> Bound
+      changes id = id, policy = policy, target = target, includeDescendants = includeDescendants, revision = 1
+      emits PolicyBound
+
+    command rebind(expectedRevision: Int, nextPolicy: PolicyId, nextTarget: ScopeKey, nextIncludeDescendants: Bool) "結び直す"
+      Bound -> Bound
+      requires current "期待した版が現行" { expectedRevision == revision } else RevisionConflict
+      changes policy = nextPolicy, target = nextTarget, includeDescendants = nextIncludeDescendants, revision = before.revision + 1
+      emits PolicyRebound
+
+    command remove(expectedRevision: Int) "外す"
+      Bound -> Removed
+      requires current "期待した版が現行" { expectedRevision == revision } else RevisionConflict
+      emits PolicyUnbound
+  }
+
+  event PolicyDefined "Policy 定義" {
+    policyId: PolicyId
+  }
+  event PolicyRevised "Policy 改訂" {
+    policyId: PolicyId
+    revision: Int
+  }
+  event PolicyRetired "Policy 廃止" {
+    policyId: PolicyId
+    revision: Int
+  }
+  event PolicyBound "適用" {
+    bindingId: BindingId
+    policy: PolicyId
+    target: ScopeKey
+  }
+  event PolicyRebound "適用変更" {
+    bindingId: BindingId
+    policy: PolicyId
+    target: ScopeKey
+  }
+  event PolicyUnbound "適用解除" {
+    bindingId: BindingId
+  }
+
+  error RevisionConflict "版の競合"
+}

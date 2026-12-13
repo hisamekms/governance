@@ -9,6 +9,7 @@ import {
   type ScopeNode,
   type ScopeRef,
 } from '@governance/contracts';
+import { putBinding, putPolicy, removeBinding, retirePolicy } from './lifecycle.js';
 
 export const ROOT_SCOPE: ScopeRef = { provider: 'gov', namespace: 'workspace', externalId: 'root' };
 export const GOV_PROVIDER = 'gov';
@@ -52,11 +53,11 @@ export function applyGovernanceOp(s: GovernanceRecords, item: GovernanceOp): Gov
   const done = (state: GovernanceRecords, effects: GovernanceEffect[], definitionMoves: GovernanceApplied['definitionMoves'] = []): GovernanceApplied => ({ state, problems, effects, definitionMoves });
   switch (item.op) {
     case 'policy.put': {
+      // Revisions and states follow the Policy lifecycle in models/governance/policy.dt.
       const current = s.policies.get(item.policy.id);
-      if ((current?.revision ?? null) !== item.expectedRevision)
-        problems.push(`policy ${item.policy.id}: expected revision ${item.expectedRevision}, current ${current?.revision ?? null}`);
-      if (current?.status === 'retired') problems.push(`policy ${item.policy.id} is retired; create a policy with a new id`);
-      const next: Policy = { ...item.policy, revision: (current?.revision ?? 0) + 1, status: 'active' };
+      const t = putPolicy(current, item.policy.id, item.expectedRevision);
+      if (!t.ok) problems.push(t.problem);
+      const next: Policy = { ...item.policy, revision: t.ok ? t.value.revision : (current?.revision ?? 0) + 1, status: 'active' };
       const policies = new Map(s.policies).set(next.id, next);
       const unchanged = current && same({ ...current, revision: 0 }, { ...next, revision: 0 });
       return done({ ...s, policies }, [
@@ -66,16 +67,18 @@ export function applyGovernanceOp(s: GovernanceRecords, item: GovernanceOp): Gov
     case 'policy.retire': {
       const current = s.policies.get(item.id);
       if (!current) return { state: s, problems: [`policy ${item.id} does not exist`], effects: [], definitionMoves: [] };
-      if (current.revision !== item.expectedRevision) problems.push(`policy ${item.id}: expected revision ${item.expectedRevision}, current ${current.revision}`);
-      const policies = new Map(s.policies).set(item.id, { ...current, status: 'retired', revision: current.revision + 1 });
+      const t = retirePolicy(current, item.expectedRevision);
+      if (!t.ok) problems.push(t.problem);
+      const policies = new Map(s.policies).set(item.id, { ...current, status: 'retired', revision: t.ok ? t.value.revision : current.revision + 1 });
       return done({ ...s, policies }, [{ operation: 'delete', impact: 'breaking', scopes: [ROOT_SCOPE, ...boundScopes(s, item.id)], detail: `retire policy ${item.id}` }]);
     }
     case 'binding.put': {
+      // Revisions follow the Binding lifecycle in models/governance/policy.dt.
       const b = item.binding;
       const current = s.bindings.get(b.id);
-      if ((current?.revision ?? null) !== item.expectedRevision)
-        problems.push(`binding ${b.id}: expected revision ${item.expectedRevision}, current ${current?.revision ?? null}`);
-      const next: PolicyBinding = { ...b, revision: (current?.revision ?? 0) + 1 };
+      const t = putBinding(current, current ? scopeKey(current.target) : null, { id: b.id, policyId: b.policyId, targetKey: scopeKey(b.target), includeDescendants: b.includeDescendants }, item.expectedRevision);
+      if (!t.ok) problems.push(t.problem);
+      const next: PolicyBinding = { ...b, revision: t.ok ? t.value.revision : (current?.revision ?? 0) + 1 };
       const bindings = new Map(s.bindings).set(b.id, next);
       const scopes = current ? [current.target, b.target] : [b.target];
       const operation = !current ? 'create' : scopeKey(current.target) !== scopeKey(b.target) ? 'move' : 'update';
@@ -84,7 +87,8 @@ export function applyGovernanceOp(s: GovernanceRecords, item: GovernanceOp): Gov
     case 'binding.remove': {
       const current = s.bindings.get(item.id);
       if (!current) return { state: s, problems: [`binding ${item.id} does not exist`], effects: [], definitionMoves: [] };
-      if (current.revision !== item.expectedRevision) problems.push(`binding ${item.id}: expected revision ${item.expectedRevision}, current ${current.revision}`);
+      const t = removeBinding(current, scopeKey(current.target), item.expectedRevision);
+      if (!t.ok) problems.push(t.problem);
       const bindings = new Map(s.bindings);
       bindings.delete(item.id);
       return done({ ...s, bindings }, [{ operation: 'delete', impact: 'breaking', scopes: [current.target], detail: `remove binding ${item.id} (${current.policyId} on ${scopeKey(current.target)})` }]);
@@ -117,7 +121,7 @@ export function applyGovernanceOp(s: GovernanceRecords, item: GovernanceOp): Gov
       for (const b of affected) {
         bindings.delete(b.id);
         item.to.forEach((to, i) => {
-          const id = item.to.length === 1 ? b.id : `${b.id}~${i + 1}`;
+          const id = item.to.length === 1 ? b.id : `${b.id}.${i + 1}`;
           if (item.to.length > 1 && s.bindings.has(id)) problems.push(`scope.migrate: binding id ${id} already exists`);
           bindings.set(id, { ...b, id, target: to, revision: (item.to.length === 1 ? b.revision : 0) + 1 });
         });

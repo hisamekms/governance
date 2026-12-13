@@ -2,3 +2,4 @@
 
 export { register } from './_register.js';
 export * as ChangeManagement from './ChangeManagement.js';
+export * as Governance from './Governance.js';
