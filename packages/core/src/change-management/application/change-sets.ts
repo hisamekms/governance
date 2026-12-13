@@ -160,6 +160,15 @@ export class ChangeSetService {
     return this.view(this.save(r, agg, { approvalTimes: [...r.approvalTimes, this.deps.clock.now()] }, actor, 'approve', { role: req.role, fingerprint: req.fingerprint }));
   }
 
+  /** The caller withdraws its own approvals (all roles) while the change set waits for authorization. */
+  withdrawApproval(actor: Actor, id: string): ChangeSetView {
+    const r = this.load(id);
+    const before = r.aggregate.state === 'Evaluated' ? r.aggregate.approvals : [];
+    const agg = aggregateOf(unwrap(anyState.withdrawApproval(r.aggregate, { approver: branded(makePrincipalId(actor.id), 'principal') }), 'withdraw approval'));
+    const approvalTimes = r.approvalTimes.filter((_, i) => before[i]?.approver !== actor.id);
+    return this.view(this.save(r, agg, { approvalTimes }, actor, 'withdraw-approval'));
+  }
+
   recordEvidence(actor: Actor, id: string, req: EvidenceRequest): ChangeSetView {
     return this.view(this.recordEvidenceAs(actor, id, req));
   }

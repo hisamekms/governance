@@ -195,6 +195,7 @@ async function viewChangeSet(id) {
     btn('評価', () => act(() => api('POST', path('evaluate')), '評価しました')),
     ev && ['administrator', 'domain_owner', 'reviewer'].filter((r) => myRoles.includes(r)).map((role) =>
       btn(`承認 (${role})`, () => act(() => api('POST', path('approvals'), { fingerprint: ev.fingerprint, role }), '承認しました'), 'secondary')),
+    cs.state === 'Evaluated' && cs.approvals.some((a) => a.approver === state.me?.id) ? btn('自分の承認を取り消す', () => act(() => api('POST', path('approvals/withdraw')), '承認を取り消しました'), 'danger') : null,
     btn('認可', () => act(() => api('POST', path('authorize')), '認可しました')),
     ev && ev.targets.length > 0 ? btn('反映開始', () => act(() => api('POST', path('publication/start')), '反映を開始しました'), 'secondary') : null,
     ev && ev.targets.length > 0 ? btn('反映を観測', () => act(() => api('POST', path('publication/observe')), '観測しました'), 'secondary') : null,

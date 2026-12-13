@@ -131,6 +131,12 @@ export const TOOLS: readonly ToolDef[] = [
     call: (a, api) => api.post(`/api/change-sets/${id(a)}/approvals`, strip(a)),
   },
   {
+    name: 'withdraw_approval',
+    description: "Withdraw the caller's own approvals of a change set that is not yet authorized. Withdrawn approvals stop counting.",
+    inputSchema: obj({ changeSetId }, ['changeSetId']),
+    call: (a, api) => api.post(`/api/change-sets/${id(a)}/approvals/withdraw`),
+  },
+  {
     name: 'submit_evidence',
     description: 'Submit a verification result. Only accepted from a trusted verifier principal; an agent token is refused.',
     inputSchema: withId(EvidenceRequest),

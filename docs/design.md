@@ -66,6 +66,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
   証明できない場合（main が動いた後の squash、編集入りのマージ等）は Committed にしない。全対象が証明されたら Committed、一部だけ動いた場合は PublicationIncomplete。Governance 状態が評価後に変わっていれば RecoveryRequired。
 - 証明できない反映は、人間の管理者が RecoveryRequired に移し、証明できる状態に整えて回復（Committed）するか、放棄（Cancelled。何も確定しない。main 上の実際の内容は新しい ChangeSet で統治し直す）する。分散トランザクションは使わない。内部のみの変更は SQLite の 1 トランザクション（OCC: ChangeSet version と workspace revision）で現在状態と履歴を書く。
 - 改訂（revise）は Draft / Evaluated / Stale から Draft に戻し、評価・承認・証跡を捨てる。
+- **承認の取り消し**（`withdrawApproval`、MCP `withdraw_approval`）: 承認者は Evaluated の間だけ自分の承認（全ロール分）を取り消せる。他者の承認は取り消せない（取り消す承認がなければ NoApproval）。取り消した承認は義務の充足に数えない。認可後は取り消せない。認可は全義務の充足を確かめた時点の判断で、取り消しで遡って無効にすると確定済みの内容と矛盾するため。承認を撤回したい理由が認可後に見つかった場合は、新しい ChangeSet で戻す。
 
 ## 6. 義務と変更権限
 
@@ -96,7 +97,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 |---|---|---|
 | ChangeSet・Policy・Binding の状態機械と事前条件 | `dt check`（静的）＋ DT 生成コントラクトテスト＋モデルベーステスト（fast-check、seed 固定） | 実行・通過 |
 | 解決の束の性質（可換・結合・冪等・単調、緩和の健全性） | fast-check PBT | 実行・通過。証明ではない |
-| ユースケース（自己承認拒否、fingerprint 束縛、Stale、緩和検出、fail closed、スコープ移行、部分反映、回復権限ほか） | vitest（インメモリ） | 実行・通過 |
+| ユースケース（自己承認拒否、承認の取り消し、fingerprint 束縛、Stale、緩和検出、fail closed、スコープ移行、部分反映、回復権限ほか） | vitest（インメモリ） | 実行・通過 |
 | SQLite・Ajv・Git・dt の実アダプタ | 統合テスト | 実行・通過 |
 | HTTP＋MCP＋管理 CLI のエンドツーエンド、Governance 自身のリポジトリでのドッグフーディング | `tests/e2e` | 実行・通過 |
 | 運用シナリオ（ビルド済みのバックエンド・stdio の MCP サーバ・管理 CLI を実プロセスで起動し、提案〜反映、不正の拒否、Stale、ポリシー有効化と緩和、マージコミットでの反映の証明と、main が動いた後の squash を証明できず回復・放棄に回すこと、回復・放棄、改名検出の 51 項目） | `tests/e2e/scenario.test.ts` | 実行・通過 |
@@ -108,7 +109,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - DT のコンテキストレベル要素（event・id 型など）の改名・移動は検出しない（削除＋新規）。コンテキストごと改名した場合は除く。
 - 改名と同時に中身も変えた要素は改名として検出しない（削除＋新規）。
 - `dt:*` スコープの移行は Binding の付け替えのみ。split は Binding を複製する。
-- 承認の取り消し、ChangeSet のコメントは未実装。
+- ChangeSet のコメントは未実装。
 - 同じ fingerprint・検証項目に成功と失敗の証跡が両方あれば、成功が 1 つあれば充足とみなす（CI の再実行を許すため）。
 - 管理者が 1 人だけだと、その人が提案した Policy 変更は自己承認できない（設計どおり）。2 人目の人間の管理者を管理 CLI で追加する。
 - 承認・反映の観測はポーリング（`observe_publication`）。Webhook はない。
