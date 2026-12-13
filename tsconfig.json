@@ -1,1 +1,10 @@
-{"compilerOptions":{"target":"ES2022","module":"NodeNext","moduleResolution":"NodeNext","strict":true,"outDir":"dist","rootDir":"packages","declaration":true,"noUncheckedIndexedAccess":true},"include":["packages/**/*.ts"]}
+{
+  "files": [],
+  "references": [
+    { "path": "packages/contracts" },
+    { "path": "packages/core" },
+    { "path": "packages/infrastructure" },
+    { "path": "apps/backend" },
+    { "path": "apps/mcp" }
+  ]
+}

@@ -1,5 +1,0 @@
-Local prototype test run (not GitHub CI):
-TypeScript build: successful.
-Node test runner: 12 tests, 12 passed, 0 failed.
-Tests: inherits and accumulates; order and duplicates do not change composition; incompatible representations conflict; existence conflict; dangling scope fails closed; unknown impact blocks; binding change requires administrator; missing approvals and evidence block; independent valid approval and evidence satisfy; sqlite revision CAS and history; typed definition delegates validation and checks scope; no matching binding blocks.
-Optional TypeBox/Ajv adapter not exercised.

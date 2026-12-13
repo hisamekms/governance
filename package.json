@@ -1,1 +1,36 @@
-{"name":"governance-mvp","private":true,"type":"module","scripts":{"build":"tsc -p tsconfig.json","test":"npm run build && node --test tests/*.test.mjs"},"devDependencies":{"typescript":"^5.8.3"},"optionalDependencies":{"ajv":"^8.17.1","@sinclair/typebox":"^0.34.0"}}
+{
+  "name": "governance",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/contracts",
+    "packages/core",
+    "packages/infrastructure",
+    "apps/backend",
+    "apps/mcp"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --noEmit false && echo ok",
+    "test": "vitest run",
+    "lint:deps": "depcruise packages apps --config .dependency-cruiser.cjs",
+    "dt:check": "dt check",
+    "dt:generate": "dt generate ts",
+    "dt:verify-generated": "node scripts/check-generated.mjs",
+    "verify": "npm run build && npm run lint:deps && npm run dt:check && npm run dt:verify-generated && npm test",
+    "start:backend": "node --disable-warning=ExperimentalWarning apps/backend/dist/main.js",
+    "start:mcp": "node apps/mcp/dist/main.js",
+    "admin": "node --disable-warning=ExperimentalWarning apps/backend/dist/admin-cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "dependency-cruiser": "^18.0.0",
+    "domaintrail": "0.17.1",
+    "fast-check": "^4.4.0",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.0"
+  }
+}

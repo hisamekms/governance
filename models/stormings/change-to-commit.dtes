@@ -1,0 +1,154 @@
+storming ChangeToCommit "変更提案から確定まで" {
+  event ChangeProposed "変更が提案された" {
+    ref ChangeManagement.ChangeSetProposed
+  }
+  event ChangeEvaluated "変更が評価された" {
+    ref ChangeManagement.ChangeSetEvaluated
+  }
+  event ApprovalRecorded "承認が記録された" {
+    ref ChangeManagement.ApprovalRecorded
+  }
+  event EvidenceRecorded "検証証跡が記録された" {
+    ref ChangeManagement.EvidenceRecorded
+  }
+  event ChangeAuthorized "確定が許可された" {
+    ref ChangeManagement.ChangeSetAuthorized
+  }
+  event PublicationStarted "外部反映が始まった" {
+    ref ChangeManagement.PublicationStarted
+  }
+  event ChangeCommitted "変更が確定した" {
+    ref ChangeManagement.ChangeSetCommitted
+  }
+  event PublicationIncomplete "反映が揃っていない" {
+    ref ChangeManagement.PublicationIncompleteDetected
+  }
+  event RecoveryRequested "回復が必要になった" {
+    ref ChangeManagement.RecoveryRequested
+  }
+  event ChangeStaled "評価が古くなった" {
+    ref ChangeManagement.ChangeSetStaled
+  }
+  event ChangeRejected "変更が却下された" {
+    ref ChangeManagement.ChangeSetRejected
+  }
+  event GovernanceRevised "Governance の現在状態が変わった" // another ChangeSet committed
+  event DiffObtained "信頼された差分を取得した" {
+    from DiffProvider
+  }
+  event CheckCompleted "検証が完了した" {
+    from Verifier
+  }
+
+  actor Agent "AIエージェント"
+  actor Reviewer "レビュアー・ドメインオーナー・管理者"
+  actor Executor "実行基盤（wadachi）"
+  external Verifier "信頼された検証器"
+  external DiffProvider "信頼された差分取得（Git・DomainTrail）"
+  readmodel EffectivePolicy "対象 Scope の Effective Policy"
+  readmodel UnmetObligations "未充足の義務" {
+    from ChangeEvaluated, ApprovalRecorded, EvidenceRecorded
+  }
+  readmodel TrustedDiff "信頼された差分" {
+    from DiffObtained
+  }
+  readmodel ObservedHeads "反映先の実際の Revision"
+  aggregate ChangeSet "ChangeSet" {
+    ref ChangeManagement.ChangeSet
+  }
+
+  command ProposeChange "変更を提案する" {
+    ref ChangeManagement.ChangeSet.propose
+    by Agent
+    reads EffectivePolicy
+    handledBy ChangeSet
+    emits ChangeProposed
+  }
+  command EvaluateChange "変更を評価する" {
+    ref ChangeManagement.ChangeSet.evaluate
+    handledBy ChangeSet
+    emits ChangeEvaluated
+  }
+  command Approve "承認する" {
+    ref ChangeManagement.ChangeSet.approve
+    by Reviewer
+    on ChangeEvaluated
+    reads UnmetObligations
+    handledBy ChangeSet
+    emits ApprovalRecorded
+  }
+  command RecordEvidence "検証証跡を記録する" {
+    ref ChangeManagement.ChangeSet.recordEvidence
+    handledBy ChangeSet
+    emits EvidenceRecorded
+  }
+  command Reject "却下する" {
+    ref ChangeManagement.ChangeSet.reject
+    by Reviewer
+    on ChangeEvaluated
+    reads UnmetObligations
+    handledBy ChangeSet
+    emits ChangeRejected
+  }
+  command Authorize "確定を許可する" {
+    ref ChangeManagement.ChangeSet.authorize
+    by Agent
+    reads UnmetObligations
+    handledBy ChangeSet
+    emits ChangeAuthorized
+  }
+  command BeginPublication "外部反映を始める" {
+    ref ChangeManagement.ChangeSet.beginPublication
+    by Executor
+    on ChangeAuthorized
+    handledBy ChangeSet
+    emits PublicationStarted
+  }
+  command ObservePublication "反映先を観測して確定する" {
+    by Executor
+    on PublicationStarted
+    reads ObservedHeads
+    handledBy ChangeSet
+    emits ChangeCommitted, PublicationIncomplete, RecoveryRequested
+  }
+  command MarkStale "評価を古いものとして記録する" {
+    ref ChangeManagement.ChangeSet.markStale
+    handledBy ChangeSet
+    emits ChangeStaled
+  }
+
+  policy EvaluateOnProposal "提案されたら信頼された差分で評価する" {
+    on ChangeProposed
+    reads TrustedDiff, EffectivePolicy
+    issues EvaluateChange
+  }
+  policy RecordVerifiedChecks "検証が完了したら証跡を記録する" {
+    on CheckCompleted
+    issues RecordEvidence
+  }
+  policy StaleOnRevision "Governance が変わったら未確定の評価を古くする" {
+    on GovernanceRevised
+    issues MarkStale
+  }
+
+  /// 評価の入力は提案者の申告ではなく DiffProvider から取る。wadachi 統合時に DiffProvider の信頼境界を再確認する。
+  hotspot DiffSource "差分の信頼境界は？" {
+    on EvaluateChange
+  }
+
+  timeline Normal "通常（外部反映あり）" {
+    ChangeProposed
+    ChangeEvaluated
+    ApprovalRecorded
+    EvidenceRecorded
+    ChangeAuthorized
+    PublicationStarted
+    ChangeCommitted
+  }
+  timeline Partial "部分反映" {
+    ChangeAuthorized
+    PublicationStarted
+    PublicationIncomplete
+    RecoveryRequested
+  }
+}

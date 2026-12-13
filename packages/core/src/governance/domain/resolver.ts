@@ -1,30 +1,63 @@
-import type { Snapshot, Change, Effective, Rule } from '../../../../contracts/src/index.js';
-const unique = <T extends string>(xs:T[]):T[] => [...new Set(xs)].sort();
-export function ancestry(snapshot:Snapshot, scope:string):string[] {
- const result:string[]=[]; let current:string|null=scope;
- while(current!==null){ if(result.includes(current)||!Object.hasOwn(snapshot.scopes,current)) throw new Error('Unresolved scope or cycle: '+current); result.push(current); current=snapshot.scopes[current]!; }
- return result;
+// Policy Resolution: which policies apply to a subject, and what they demand together. A pure function of the
+// policy state and the scope snapshot: no database, no provider, no LLM.
+import { scopeKey, type EffectivePolicy, type Policy, type PolicyBinding, type PolicyRule, type Subject } from '@governance/contracts';
+import { ancestry, type ScopeSnapshot } from './scope.js';
+import { effectOf, joinAll, toEffectivePolicy } from './effect-lattice.js';
+
+export interface PolicyState {
+  readonly policies: ReadonlyMap<string, Policy>;
+  readonly bindings: ReadonlyMap<string, PolicyBinding>;
 }
-export function combine(rules:Rule[], sources:string[]=[]):Effective {
- const reps=rules.flatMap(r=>r.representations===undefined?[]:[unique(r.representations)]);
- const representations=reps.length?reps.reduce((a,b)=>a.filter(x=>b.includes(x))):null;
- const required=rules.some(r=>r.existence==='required'), prohibited=rules.some(r=>r.existence==='prohibited');
- const conflicts:string[]=[]; if(required&&prohibited) conflicts.push('existence conflict'); if(representations?.length===0) conflicts.push('no common representation');
- return {denied:rules.some(r=>r.deny===true),conflicts,approvals:unique(rules.flatMap(r=>r.approvals??[])),checks:unique(rules.flatMap(r=>r.checks??[])),representations,existence:required?'required':prohibited?'prohibited':'optional',retention:rules.some(r=>r.retention==='persistent')?'persistent':'transient',sources:unique(sources)};
+
+export function ruleMatches(rule: PolicyRule, subject: Subject): boolean {
+  const s = rule.selector;
+  if (s.targets && !s.targets.includes(subject.target)) return false;
+  if (s.operations && !s.operations.includes(subject.operation)) return false;
+  if (s.impacts && !s.impacts.includes(subject.impact)) return false;
+  if (s.definitionTypes && (subject.definitionType === undefined || !s.definitionTypes.includes(subject.definitionType))) return false;
+  return true;
 }
-export function resolve(snapshot:Snapshot, change:Change):Effective {
- const chain=ancestry(snapshot,change.scope); const rules:Rule[]=[]; const sources:string[]=[];
- for(const b of snapshot.bindings){
-  if(!Object.hasOwn(snapshot.scopes,b.scope)) throw new Error('Dangling binding: '+b.id);
-  if(b.scope!==change.scope&&!(b.descendants&&chain.includes(b.scope))) continue;
-  const p=snapshot.policies.find(p=>p.id===b.policyId); if(!p) throw new Error('Missing policy: '+b.policyId);
-  sources.push(`${p.id}@${p.revision}`);
-  rules.push(...p.rules.filter(r=>(!r.target||r.target===change.target)&&(!r.definitionType||r.definitionType===change.definitionType)&&(!r.operation||r.operation===change.operation)));
- }
- const result=combine(rules,sources);
- if(!sources.length) result.conflicts.push('No applicable policy');
- if(change.impact==='unknown') result.conflicts.push('Unknown impact');
- // Immutable bootstrap protection; not configurable by agents.
- if(['policy','binding','schema'].includes(change.target)) result.approvals=unique([...result.approvals,'administrator']);
- return result;
+
+/**
+ * Problems that make every resolution untrustworthy: a binding whose scope or policy is gone could have covered any
+ * subject, so its constraints are not dropped silently; resolution fails closed for all subjects instead.
+ */
+export function bindingProblems(state: PolicyState, scopes: ScopeSnapshot): string[] {
+  const problems: string[] = [];
+  for (const b of state.bindings.values()) {
+    if (!scopes.nodes.has(scopeKey(b.target))) problems.push(`binding ${b.id} targets unknown scope ${scopeKey(b.target)}`);
+    const p = state.policies.get(b.policyId);
+    if (!p) problems.push(`binding ${b.id} references missing policy ${b.policyId}`);
+    else if (p.status !== 'active') problems.push(`binding ${b.id} references retired policy ${b.policyId}`);
+  }
+  return problems.sort();
+}
+
+/** The bindings that apply to a scope: bound to it, or to an ancestor with `includeDescendants`. Deterministic order. */
+export function applicableBindings(state: PolicyState, chain: readonly string[]): PolicyBinding[] {
+  const self = chain[0];
+  return [...state.bindings.values()]
+    .filter((b) => {
+      const key = scopeKey(b.target);
+      return key === self || (b.includeDescendants && chain.includes(key));
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function resolve(state: PolicyState, scopes: ScopeSnapshot, subject: Subject): EffectivePolicy {
+  const extra: string[] = [];
+  const chain = ancestry(scopes, scopeKey(subject.scope));
+  if (!chain.ok) return toEffectivePolicy(joinAll([]), [chain.problem, 'no applicable policy']);
+  extra.push(...bindingProblems(state, scopes));
+  const bindings = applicableBindings(state, chain.chain);
+  const effects = [];
+  for (const b of bindings) {
+    const policy = state.policies.get(b.policyId);
+    if (!policy || policy.status !== 'active') continue; // already reported by bindingProblems
+    const source = `${policy.id}@${policy.revision} via ${b.id}`;
+    effects.push(effectOf({}, source)); // the policy applies even if no rule matches this subject
+    for (const rule of policy.rules) if (ruleMatches(rule, subject)) effects.push(effectOf(rule.effect, source));
+  }
+  if (bindings.length === 0) extra.push('no applicable policy');
+  return toEffectivePolicy(joinAll(effects), extra);
 }

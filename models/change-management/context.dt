@@ -1,0 +1,87 @@
+/// 定義・Policy・実装への変更を ChangeSet 単位で評価し、承認と検証証跡を集め、確定させる。
+context ChangeManagement "変更管理" {
+  terms {
+    proposer: "提案者"
+    fingerprint: "評価フィンガープリント"
+    obligations: "義務"
+    approvals: "承認"
+    evidence: "検証証跡"
+    blockers: "阻害要因"
+  }
+
+  /// 認証基盤が識別した主体（人・AIエージェント・サービス）。入力値による自己申告ではない。
+  id PrincipalId "主体ID": String { value.length > 0 }
+  /// 変更内容・基準 Revision・候補 Revision・Policy Revision・Schema Version・義務から計算したハッシュ。
+  primitive Fingerprint "評価フィンガープリント": String { value.matches("^[0-9a-f]{64}$") }
+  primitive CheckName "検証名": String { value.matches("^[a-z][a-z0-9._-]{0,63}$") }
+  primitive Revision "Revision": String { value.length > 0 }
+
+  enum PrincipalKind "主体種別" { Human "人" Agent "AIエージェント" Service "サービス" }
+  enum Role "役割" {
+    Administrator "管理者"
+    DomainOwner "ドメインオーナー"
+    Reviewer "レビュアー"
+    Agent "エージェント"
+    Verifier "検証者"
+  }
+
+  /// 変更の確定に必要な条件。提案者以外による承認、または信頼された検証者による証跡で充足する。
+  union Obligation "義務" {
+    ApprovalNeeded "承認義務" {
+      role: Role
+      /// 人による承認が必要か（AIエージェントの承認では充足しない）。
+      humanOnly: Bool "人の承認に限る"
+    }
+    VerificationNeeded "検証義務" {
+      check: CheckName
+    }
+  }
+
+  value Approval "承認" {
+    approver: PrincipalId "承認者"
+    approverKind: PrincipalKind "承認者種別"
+    role: Role
+    fingerprint: Fingerprint
+  }
+
+  value Evidence "検証証跡" {
+    verifier: PrincipalId "検証者"
+    check: CheckName
+    fingerprint: Fingerprint
+    passed: Bool "合格"
+  }
+
+  /// 外部 Provider（Git の ref など）へ反映すべき候補 Revision。
+  value PublicationTarget "反映先" {
+    target: String "反映先"
+    expected: Revision "期待 Revision"
+  }
+
+  /// 信頼された Provider が実際に観測した反映先の Revision。
+  value Observation "観測" {
+    target: String "反映先"
+    observed: Revision? "観測 Revision"
+  }
+
+  /// 承認が義務を充足するか。提案者自身・別の評価への承認・人が必要な義務へのAI承認は充足しない。
+  function approvalSatisfies(a: Approval, role: Role, humanOnly: Bool, proposer: PrincipalId, fp: Fingerprint): Bool {
+    a.role == role && a.approver != proposer && a.fingerprint == fp && (!humanOnly || a.approverKind == PrincipalKind.Human)
+  }
+
+  function evidenceSatisfies(e: Evidence, check: CheckName, proposer: PrincipalId, fp: Fingerprint): Bool {
+    e.check == check && e.passed && e.verifier != proposer && e.fingerprint == fp
+  }
+
+  function satisfied(o: Obligation, approvals: Approval[0..*], evidence: Evidence[0..*], proposer: PrincipalId, fp: Fingerprint): Bool {
+    match (o) { ApprovalNeeded { role, humanOnly } => approvals.some(a => approvalSatisfies(a, role, humanOnly, proposer, fp)), VerificationNeeded { check } => evidence.some(e => evidenceSatisfies(e, check, proposer, fp)), }
+  }
+
+  function allSatisfied(os: Obligation[0..*], approvals: Approval[0..*], evidence: Evidence[0..*], proposer: PrincipalId, fp: Fingerprint): Bool {
+    os.every(o => satisfied(o, approvals, evidence, proposer, fp))
+  }
+
+  /// 各反映先が期待 Revision で観測された。
+  function allPublished(targets: PublicationTarget[0..*], observations: Observation[0..*]): Bool {
+    targets.every(t => observations.some(o => o.target == t.target && o.observed != null && o.observed == t.expected))
+  }
+}

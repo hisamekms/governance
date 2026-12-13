@@ -1,0 +1,247 @@
+context ChangeManagement {
+  id ChangeSetId "ChangeSet ID": String { value.matches("^cs_[0-9a-z]{6,40}$") }
+
+  /// 変更管理の単位。候補内容は評価で固定され、承認と証跡はその評価のフィンガープリントに結び付く。
+  aggregate ChangeSet "ChangeSet" {
+    id: ChangeSetId
+    proposer: PrincipalId
+    /// 変更内容（基準・候補 Revision と変更項目）のダイジェスト。内容が変われば評価をやり直す。
+    contentDigest: Fingerprint "内容ダイジェスト"
+
+    state Draft "下書き"
+
+    /// 評価済み。義務の充足（承認・証跡）を待つ。
+    state Evaluated "評価済み" {
+      fingerprint: Fingerprint
+      governanceRevision: Int "評価時の Governance Revision"
+      obligations: Obligation[0..*]
+      blockers: String[0..*]
+      targets: PublicationTarget[0..*] "反映先"
+      approvals: Approval[0..*]
+      evidence: Evidence[0..*]
+      invariant approvalsForThisEvaluation "承認はこの評価に対するもの" {
+        approvals.every(a => a.fingerprint == fingerprint && a.approver != proposer)
+      }
+      invariant evidenceForThisEvaluation "証跡はこの評価に対するもの" {
+        evidence.every(e => e.fingerprint == fingerprint && e.verifier != proposer)
+      }
+    }
+
+    /// 確定が許可された。外部反映がなければそのまま確定できる。
+    state Authorized "確定許可" {
+      fingerprint: Fingerprint
+      governanceRevision: Int "評価時の Governance Revision"
+      obligations: Obligation[0..*]
+      targets: PublicationTarget[0..*] "反映先"
+      approvals: Approval[0..*]
+      evidence: Evidence[0..*]
+      invariant obligationsMet "全義務が充足" { allSatisfied(obligations, approvals, evidence, proposer, fingerprint) }
+    }
+
+    /// 外部 Provider への反映中。
+    state Publishing "反映中" {
+      fingerprint: Fingerprint
+      governanceRevision: Int "評価時の Governance Revision"
+      obligations: Obligation[0..*]
+      targets: PublicationTarget[0..*] "反映先"
+      approvals: Approval[0..*]
+      evidence: Evidence[0..*]
+      invariant hasTargets "反映先がある" { targets.length > 0 }
+      invariant publishingObligationsMet "反映中も全義務が充足" {
+        allSatisfied(obligations, approvals, evidence, proposer, fingerprint)
+      }
+    }
+
+    /// 一部の反映先が期待 Revision になっていない。正常完了ではない。
+    state PublicationIncomplete "反映未完了" {
+      fingerprint: Fingerprint
+      governanceRevision: Int "評価時の Governance Revision"
+      obligations: Obligation[0..*]
+      targets: PublicationTarget[0..*] "反映先"
+      approvals: Approval[0..*]
+      evidence: Evidence[0..*]
+      observations: Observation[0..*] "観測"
+      invariant notAllPublished "全反映先は揃っていない" { !allPublished(targets, observations) }
+    }
+
+    /// 外部反映後に Governance 側の確定ができなかった。人による整合回復が必要。
+    state RecoveryRequired "回復が必要" {
+      fingerprint: Fingerprint
+      targets: PublicationTarget[0..*] "反映先"
+      reason: String "理由"
+    }
+
+    /// 確定済み。
+    state Committed "確定" {
+      fingerprint: Fingerprint
+      invariant committedFingerprint "確定した評価を保持" { fingerprint.length == 64 }
+    }
+
+    /// 評価後に基準 Revision または Policy が変わった。再評価が必要。
+    state Stale "陳腐化"
+    state Rejected "却下" {
+      rejectedBy: PrincipalId "却下者"
+      reason: String "理由"
+    }
+    state Cancelled "取消"
+
+    create command propose(id: ChangeSetId, proposer: PrincipalId, contentDigest: Fingerprint) "提案する"
+      -> Draft
+      changes id = id, proposer = proposer, contentDigest = contentDigest
+      emits ChangeSetProposed
+
+    /// 下書きの内容を変更する。
+    command revise(contentDigest: Fingerprint) "内容を変更する"
+      Draft -> Draft
+      changes contentDigest = contentDigest
+
+    /// 信頼された差分取得と Policy Resolution の結果を固定する。以前の承認・証跡は引き継がない。
+    command evaluate(fingerprint: Fingerprint, governanceRevision: Int, obligations: Obligation[0..*], blockers: String[0..*], targets: PublicationTarget[0..*]) "評価する"
+      Draft | Stale -> Evaluated
+      requires knownRevision { governanceRevision >= 0 } else InvalidEvaluation
+      changes fingerprint = fingerprint, governanceRevision = governanceRevision, obligations = obligations, blockers = blockers, targets = targets, approvals = [], evidence = []
+      emits ChangeSetEvaluated
+
+    command approve(approval: Approval) "承認する"
+      Evaluated -> Evaluated
+      requires notProposer "提案者は承認できない" { approval.approver != proposer } else SelfApproval
+      requires sameEvaluation "同じ評価への承認" { approval.fingerprint == fingerprint } else FingerprintMismatch
+      changes approvals = [... before.approvals, approval]
+      emits ApprovalRecorded
+
+    command recordEvidence(submitted: Evidence) "証跡を記録する"
+      Evaluated -> Evaluated
+      requires notProposer "提案者は証跡を発行できない" { submitted.verifier != proposer } else SelfVerification
+      requires sameEvaluation "同じ評価への証跡" { submitted.fingerprint == fingerprint } else FingerprintMismatch
+      changes evidence = [... before.evidence, submitted]
+      emits EvidenceRecorded
+
+    /// 基準 Revision・Policy Revision が評価時のままで、阻害要因がなく、全義務が充足していれば確定を許可する。
+    command authorize(currentGovernanceRevision: Int, currentFingerprint: Fingerprint) "確定を許可する"
+      Evaluated -> Authorized
+      requires current "評価が最新" {
+        governanceRevision == currentGovernanceRevision && fingerprint == currentFingerprint
+      } else StaleEvaluation
+      requires noBlockers "阻害要因がない" { blockers.length == 0 } else Blocked
+      requires obligationsMet "全義務が充足" {
+        allSatisfied(obligations, approvals, evidence, proposer, fingerprint)
+      } else ObligationsUnmet
+      emits ChangeSetAuthorized
+
+    /// 外部反映のない変更を Governance の現在状態へ原子的に確定する。
+    command commit(currentGovernanceRevision: Int) "確定する"
+      Authorized -> Committed
+      requires internalOnly "外部反映先がない" { targets.length == 0 } else PublicationRequired
+      requires current "Governance Revision が評価時のまま" {
+        governanceRevision == currentGovernanceRevision
+      } else StaleEvaluation
+      emits ChangeSetCommitted
+
+    command beginPublication() "反映を開始する"
+      Authorized -> Publishing
+      requires hasTargets "外部反映先がある" { targets.length > 0 } else NothingToPublish
+      emits PublicationStarted
+
+    /// 全反映先が期待 Revision で観測され、Governance 側も評価時の Revision のままなら確定する。
+    command confirmPublication(observations: Observation[0..*], currentGovernanceRevision: Int) "反映を確認する"
+      Publishing | PublicationIncomplete -> Committed
+      requires allObserved "全反映先が期待 Revision" { allPublished(targets, observations) } else PublicationMismatch
+      requires current "Governance Revision が評価時のまま" {
+        governanceRevision == currentGovernanceRevision
+      } else StaleEvaluation
+      emits ChangeSetCommitted
+
+    command reportIncomplete(observations: Observation[0..*]) "反映未完了を記録する"
+      Publishing | PublicationIncomplete -> PublicationIncomplete
+      requires notAllObserved "揃っていない反映先がある" {
+        !allPublished(targets, observations)
+      } else PublicationComplete
+      changes observations = observations
+      emits PublicationIncompleteDetected
+
+    /// 外部反映は完了したが、Governance 側の確定が競合した。
+    command requireRecovery(reason: String) "回復を要求する"
+      Publishing | PublicationIncomplete -> RecoveryRequired
+      changes reason = reason
+      emits RecoveryRequested
+
+    /// 管理者が整合を回復し、反映先の実際の Revision を確認した。
+    command recover(observations: Observation[0..*]) "回復を確定する"
+      RecoveryRequired -> Committed
+      requires allObserved "全反映先が期待 Revision" { allPublished(targets, observations) } else PublicationMismatch
+      emits ChangeSetCommitted
+
+    /// 評価後に Governance Revision または基準 Revision が変わった。
+    command markStale() "陳腐化を記録する"
+      Evaluated | Authorized -> Stale
+      emits ChangeSetStaled
+
+    command reject(by: PrincipalId, reason: String) "却下する"
+      Evaluated -> Rejected
+      requires notProposer "提案者は却下ではなく取消する" { by != proposer } else SelfRejection
+      changes rejectedBy = by, reason = reason
+      emits ChangeSetRejected
+
+    command cancel() "取消す"
+      Draft | Evaluated | Stale | Authorized -> Cancelled
+      emits ChangeSetCancelled
+  }
+
+  event ChangeSetProposed "提案" {
+    changeSetId: ChangeSetId
+    proposer: PrincipalId
+  }
+  event ChangeSetEvaluated "評価" {
+    changeSetId: ChangeSetId
+    fingerprint: Fingerprint
+  }
+  event ApprovalRecorded "承認記録" {
+    changeSetId: ChangeSetId
+    approval: Approval
+  }
+  event EvidenceRecorded "証跡記録" {
+    changeSetId: ChangeSetId
+    submitted: Evidence "記録された証跡"
+  }
+  event ChangeSetAuthorized "確定許可" {
+    changeSetId: ChangeSetId
+    fingerprint: Fingerprint
+  }
+  event ChangeSetCommitted "確定" {
+    changeSetId: ChangeSetId
+    fingerprint: Fingerprint
+  }
+  event PublicationStarted "反映開始" {
+    changeSetId: ChangeSetId
+  }
+  event PublicationIncompleteDetected "反映未完了" {
+    changeSetId: ChangeSetId
+  }
+  event RecoveryRequested "回復要求" {
+    changeSetId: ChangeSetId
+    reason: String
+  }
+  event ChangeSetStaled "陳腐化" {
+    changeSetId: ChangeSetId
+  }
+  event ChangeSetRejected "却下" {
+    changeSetId: ChangeSetId
+    rejectedBy: PrincipalId
+  }
+  event ChangeSetCancelled "取消" {
+    changeSetId: ChangeSetId
+  }
+
+  error InvalidEvaluation
+  error SelfApproval
+  error SelfVerification
+  error SelfRejection
+  error FingerprintMismatch
+  error StaleEvaluation
+  error Blocked
+  error ObligationsUnmet
+  error PublicationRequired
+  error NothingToPublish
+  error PublicationMismatch
+  error PublicationComplete
+}
