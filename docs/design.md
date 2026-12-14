@@ -84,6 +84,10 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
   - 実効ポリシーの緩和を検出 → 人間の administrator 承認
   - ai_review で承認指定なし → reviewer 承認、human_approval で人間指定なし → 人間の domain_owner 承認
   - impact unknown かつ autonomous → reviewer 承認
+- **ファイル変更の影響の分類（impact rules）**: Git から取り出したファイル変更の impact は、管理者がリポジトリ登録時に設定する規則（管理 CLI `repo-add --impact 'glob[:op,op]=impact'`）で決める。パスと操作の最初に一致した規則を使い、どれにも一致しなければ unknown。モデルファイルはモデルとして評価するので対象外。
+  - 規則はリポジトリの中身ではなく Governance の DB にあり、帯域外の管理 CLI でだけ設定する。AI は自分の変更の分類を変えられない。
+  - 以前はファイル変更の impact を常に unknown にしていた。上の下限（unknown かつ autonomous → reviewer 承認）と組み合わさり、Policy で autonomous にしてもファイル変更は必ずレビュー承認が要り、自律で入る変更が構造的に存在しなかった（ドッグフーディングで自律の変更が 0 件だった原因）。下限そのもの（判断できないものは通さない）は変えず、管理者が判断した分だけ unknown を減らす。
+  - 既存テストの変更・削除は検証を弱められるので、規則は操作ごとに書ける（例: `tests/**:create=compatible` は追加だけを compatible にし、変更・削除は unknown のまま）。
 - **緩和検出**は、変更前に存在したスコープ × 全対象種別 × 代表的な操作・影響 × 定義タイプの同値類を網羅し、before/after の実効ポリシーを比較する（`impact-analysis.ts`）。仕様が許す「全 Policy 変更に管理者承認」という保守的規則に加え、実際の意味的比較をしている。新規スコープは比較対象外（変更前に制約がないため）。
 - 承認者は提案者と別でなければならない（モデルの `notProposer`）。human-only 承認は kind=human の主体のみ。
 

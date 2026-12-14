@@ -2,7 +2,7 @@
 // This is the top trust boundary: it is never exposed through the API that agents (or MCP) reach.
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { PRINCIPAL_KINDS, ROLES, parseScopeKey, type PrincipalKind, type Role, type ScopeRef } from '@governance/contracts';
+import { IMPACTS, OPERATIONS, PRINCIPAL_KINDS, ROLES, parseScopeKey, type Impact, type Operation, type PrincipalKind, type Role, type ScopeRef } from '@governance/contracts';
 import { ChangeManagement, Governance } from '@governance/core';
 import { BUILT_IN_CHECKS, SqliteGovernanceRepository, newToken, tokenHash, type RepositoryConfig } from '@governance/infrastructure';
 
@@ -16,7 +16,9 @@ const USAGE = `governance admin <command> --db <path> [options]
   verifier-unassign --check <name> --id <principal>
   verifiers
   repo-add        --id <id> --path <dir> [--ref refs/heads/main] [--model-root .] [--mount <scopeKey>]
-                  [--rule 'glob=scopeKey']... [--tests 'glob']...`;
+                  [--rule 'glob=scopeKey']... [--tests 'glob']... [--impact 'glob[:op,op]=impact']...
+                  --impact classifies file changes (first match wins; unmatched files are unknown), e.g.
+                  --impact 'docs/**=editorial' --impact 'tests/**:create=compatible'`;
 
 export function runAdmin(argv: readonly string[], out: (s: string) => void = console.log): number {
   const [command, ...rest] = argv;
@@ -25,7 +27,7 @@ export function runAdmin(argv: readonly string[], out: (s: string) => void = con
     options: {
       db: { type: 'string' }, admin: { type: 'string' }, name: { type: 'string' }, policies: { type: 'string' },
       id: { type: 'string' }, kind: { type: 'string' }, roles: { type: 'string' }, path: { type: 'string' }, ref: { type: 'string' },
-      'model-root': { type: 'string' }, check: { type: 'string' }, mount: { type: 'string' }, rule: { type: 'string', multiple: true }, tests: { type: 'string', multiple: true },
+      'model-root': { type: 'string' }, check: { type: 'string' }, mount: { type: 'string' }, rule: { type: 'string', multiple: true }, tests: { type: 'string', multiple: true }, impact: { type: 'string', multiple: true },
     },
   });
   if (!command || !values.db) {
@@ -128,6 +130,7 @@ export function runAdmin(argv: readonly string[], out: (s: string) => void = con
             return { pattern: r.slice(0, i), scope: scope(r.slice(i + 1)) };
           }),
           testPatterns: values.tests ?? ['**/*.test.ts', 'tests/**'],
+          impactRules: (values.impact ?? []).map(parseImpactRule),
         };
         repo.db.prepare('INSERT OR REPLACE INTO repositories (id, body) VALUES (?, ?)').run(config.id, JSON.stringify(config));
         audit('repository-configured', config);
@@ -144,6 +147,21 @@ export function runAdmin(argv: readonly string[], out: (s: string) => void = con
   } finally {
     repo.close();
   }
+}
+
+/** `glob[:op,op]=impact`, e.g. `docs/**=editorial` or `tests/**:create=compatible`. */
+export function parseImpactRule(text: string): NonNullable<RepositoryConfig['impactRules']>[number] {
+  const i = text.lastIndexOf('=');
+  if (i <= 0) throw new Error(`invalid impact rule ${text}: expected glob[:op,op]=impact`);
+  const impact = text.slice(i + 1) as Impact;
+  if (!IMPACTS.includes(impact)) throw new Error(`invalid impact ${impact} in ${text}: one of ${IMPACTS.join(', ')}`);
+  const left = text.slice(0, i);
+  const c = left.lastIndexOf(':');
+  if (c < 0) return { pattern: left, impact };
+  const operations = left.slice(c + 1).split(',') as Operation[];
+  const bad = operations.filter((o) => !OPERATIONS.includes(o));
+  if (!left.slice(0, c) || bad.length) throw new Error(`invalid operations ${bad.join(', ') || '(none)'} in ${text}: of ${OPERATIONS.join(', ')}`);
+  return { pattern: left.slice(0, c), operations, impact };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(runAdmin(process.argv.slice(2)));

@@ -42,7 +42,7 @@ npm run admin -- token --id agent-a --db /srv/governance/gov.db
 ```
 
 ```bash
-npm run admin -- repo-add --id app --path /srv/repos/app --model-root . --rule 'src/billing/**=dt:context:Billing' --db /srv/governance/gov.db
+npm run admin -- repo-add --id app --path /srv/repos/app --model-root . --rule 'src/billing/**=dt:context:Billing' --impact 'docs/**=editorial' --impact 'tests/**:create=compatible' --db /srv/governance/gov.db
 ```
 
 ```bash

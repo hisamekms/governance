@@ -56,4 +56,22 @@ docs/production.md の「4. 価値の仮説」を、現行の構成で小さく�
 
 ### 結果
 
+- ChangeSet `cs_mxn1u3b9e435c4ef96`（候補 c4a1ab0）。変更は 3 ファイルの更新・作成だけで、**すべて（変更後の）許可どおり**。CI は合格。Committed（`exact`）。
+- 許可を作業の途中で広げた。許可の外のファイルを足す前に owner の合意を得たので、照らし合わせで「許可外」は出なかった。合意を得ずに足していれば、許可外として検出された。
+- owner は、承認の前に「価値の部分は検証されているか」と問い、価値の定義が言い切りの形で書かれていることが見つかった。照らし合わせは変更の型とファイルしか見ないので、**内容の正しさ（言い過ぎ）は検出できない**。作業の許可は差分のレビューの代わりではなく、範囲の確認であることが分かった。
+
+## 試行 3: ファイル変更の影響を管理者が分類する（impact rules）
+
+| 項目 | 内容 |
+|---|---|
+| 目的 | ファイル変更の impact を管理者の規則で決め、自律で入る変更が存在しうるようにする（docs/design.md 6 章） |
+| 対象 | `governance` |
+| 触ってよいファイル | `packages/infrastructure/src/git/discovery.ts`、`apps/backend/src/admin-cli.ts`、それらのテスト（`packages/infrastructure/src/git/impact-rules.test.ts`、`apps/backend/src/admin-cli.test.ts`、`packages/core/src/change-management/application/change-sets.test.ts`）、`docs/design.md`、`docs/mandate-trial.md`、`README.md` |
+| 許可する変更の型 | 上のファイルへの `implementation` / `test` の作成・更新 |
+| しないこと | ChangeSet のモデル、下限の規則（`obligations.ts`）、Policy の変更 |
+| 照らし合わせ方 | 評価で取り出された変更がすべて上の型とファイルに収まるか |
+| 承認 | owner が案 A（管理者がパスごとに影響を決める）を選んだことを、作業の許可の承認とした。許可の範囲は作業の開始時に owner へ示した |
+
+### 結果
+
 次の試行の変更で追記する。

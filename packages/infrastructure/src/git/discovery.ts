@@ -21,6 +21,19 @@ export interface RepositoryConfig {
   /** First match wins. */
   readonly pathRules: readonly { pattern: string; scope: ScopeRef }[];
   readonly testPatterns: readonly string[];
+  /**
+   * How file changes are classified, set by an administrator out of band (never by the repository's content):
+   * first match on path and operation wins; a file no rule matches is `unknown`. Model files are assessed through
+   * the model and are not classified here. Absent in configurations stored before impact rules existed.
+   */
+  readonly impactRules?: readonly ImpactRule[];
+}
+
+export interface ImpactRule {
+  readonly pattern: string;
+  /** Operations the rule covers; all of them when absent. */
+  readonly operations?: readonly AssessedChange['operation'][];
+  readonly impact: AssessedChange['impact'];
 }
 
 const MODEL_FILE = /(\.dt|\.dtes|domaintrail\.jsonc?)$/;
@@ -180,6 +193,7 @@ export class GitChangeDiscovery implements ChangeManagement.ChangeDiscovery, Cha
   private fileChanges(config: RepositoryConfig, files: readonly FileChange[]): AssessedChange[] {
     const rules = config.pathRules.map((r) => ({ re: globToRegExp(r.pattern), scope: r.scope }));
     const tests = config.testPatterns.map(globToRegExp);
+    const impacts = (config.impactRules ?? []).map((r) => ({ ...r, re: globToRegExp(r.pattern) }));
     const out: AssessedChange[] = [];
     for (const f of files) {
       if (MODEL_FILE.test(f.path) && f.status !== 'R') continue; // assessed through the model itself
@@ -189,7 +203,7 @@ export class GitChangeDiscovery implements ChangeManagement.ChangeDiscovery, Cha
         ref: `${config.id}:${f.path}`,
         target: tests.some((t) => t.test(f.path)) ? 'test' : 'implementation',
         operation,
-        impact: 'unknown',
+        impact: impacts.find((r) => r.re.test(f.path) && (!r.operations || r.operations.includes(operation)))?.impact ?? 'unknown',
         scope,
         source: 'git',
         detail: f.status === 'R' ? `${f.oldPath} → ${f.path}` : `${f.status} ${f.path}`,

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test } from 'vitest';
 import type { AssessedChange, ChangeItem, ScopeNode, ScopeRef } from '@governance/contracts';
 import { ROOT_SCOPE } from '../../governance/index.js';
 import { testDeps } from '../../testing/in-memory.js';
-import { bootstrap } from './bootstrap.js';
+import { bootstrap, bootstrapState } from './bootstrap.js';
 import { ChangeSetService } from './change-sets.js';
 import type { Actor } from './ports.js';
 
@@ -214,6 +214,31 @@ describe('policies inside the change set', () => {
       latency('lat.x'),
     ]);
     expect(cs.evaluation!.blockers.join()).toMatch(/no applicable policy/);
+  });
+});
+
+describe('autonomy', () => {
+  test('a change classified as editorial goes through an autonomous policy without approval; an unknown impact still needs review', async () => {
+    deps = testDeps();
+    const state = bootstrapState({ actor: 'alice', policies: ['policy-protection'] });
+    const docs = { id: 'docs-autonomous', title: 'Docs', rules: [{ selector: { targets: ['implementation' as const] }, effect: { changeAuthority: 'autonomous' as const, checks: ['build'] } }], revision: 1, status: 'active' as const };
+    const governance = {
+      ...state.governance,
+      policies: new Map([...state.governance.policies, [docs.id, docs]]),
+      bindings: new Map([...state.governance.bindings, ['root-docs', { id: 'root-docs', policyId: docs.id, target: ROOT_SCOPE, includeDescendants: true, revision: 1 }]]),
+    };
+    deps.repo.initializeWorkspace({ ...state, governance }, { actor: 'alice', action: 'bootstrap', changeSetId: null, detail: {} });
+    svc = new ChangeSetService(deps);
+    deps.discovery.heads.set('app', sha('a'));
+    const file = (ref: string, impact: AssessedChange['impact']): AssessedChange => ({ ref, target: 'implementation', operation: 'update', impact, scope: ROOT_SCOPE, source: 'git', detail: '' });
+    deps.discovery.assessments.set(sha('b'), { changes: [file('app:docs/guide.md', 'editorial')] });
+    deps.discovery.assessments.set(sha('c'), { changes: [file('app:docs/guide.md', 'editorial'), file('app:src/app.ts', 'unknown')] });
+
+    const editorial = await proposeAndEvaluate([], [{ repository: 'app', base: sha('a'), candidate: sha('b') }]);
+    expect(editorial.evaluation!.obligations.map((o) => o.id)).toEqual(['check:build']); // no human, no reviewer
+    const mixed = await proposeAndEvaluate([], [{ repository: 'app', base: sha('a'), candidate: sha('c') }]);
+    expect(mixed.evaluation!.obligations.map((o) => o.id)).toEqual(['approval:reviewer', 'check:build']); // the floor
+    expect(mixed.evaluation!.obligations[0]!.reasons.join()).toMatch(/src\/app\.ts: impact could not be classified/);
   });
 });
 
