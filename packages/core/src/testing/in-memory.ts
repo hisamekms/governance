@@ -10,6 +10,7 @@ import type {
   PublicationObserver,
   WorkspaceState,
 } from '../change-management/index.js';
+import { sameWorkspaceState } from '../change-management/index.js';
 import type { SchemaValidator } from '../definition/index.js';
 import { GovernanceError } from '../shared/result.js';
 
@@ -62,7 +63,7 @@ export class InMemoryRepository implements GovernanceRepository {
     if (this.ws.revision !== expectedRevision) throw new GovernanceError('conflict', `revision ${this.ws.revision}, expected ${expectedRevision}`);
     this.put(record, expectedVersion);
     for (const [id, d] of next.definitions.definitions) if (JSON.stringify(this.ws.definitions.definitions.get(id)) !== JSON.stringify(d)) this.definitionRevisions.push({ id, body: clone(d) });
-    this.ws = { ...clone(next), revision: expectedRevision + 1 };
+    this.ws = { ...clone(next), revision: sameWorkspaceState(this.ws, next) ? expectedRevision : expectedRevision + 1 };
     audit.forEach((a) => this.audit.push({ ...a, revision: this.ws.revision }));
     return { revision: this.ws.revision };
   }

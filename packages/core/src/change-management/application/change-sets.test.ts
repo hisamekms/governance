@@ -267,6 +267,43 @@ describe('publication', () => {
     return cs.id;
   }
 
+  async function ready(items: ChangeItem[], external?: { repository: string; base: string; candidate: string }[]) {
+    const cs = await proposeAndEvaluate(items, external);
+    const fp = cs.evaluation!.fingerprint;
+    for (const o of cs.evaluation!.obligations) {
+      if (o.kind === 'approval') svc.approve(o.role === 'reviewer' ? otherAgent : admin, cs.id, { fingerprint: fp, role: o.role });
+      else if (!o.satisfied) svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check: o.check, passed: true, detail: '' });
+    }
+    return cs.id;
+  }
+
+  test('commits that leave Governance unchanged do not outdate other change sets; one that changes Governance does', async () => {
+    deps.discovery.heads.set('app', sha('a'));
+    for (const c of ['b', 'c', 'e']) deps.discovery.assessments.set(sha(c), { changes: [{ ref: `app:${c}.md`, target: 'implementation', operation: 'update', impact: 'unknown', scope: ROOT_SCOPE, source: 'git', detail: '' }] });
+    const codeOnly1 = await ready([], [{ repository: 'app', base: sha('a'), candidate: sha('b') }]);
+    const codeOnly2 = await ready([], [{ repository: 'app', base: sha('a'), candidate: sha('c') }]);
+    const internal = await ready([latency('lat.rev')]);
+    const withItems = await ready([latency('lat.rev2')], [{ repository: 'app', base: sha('a'), candidate: sha('e') }]);
+    for (const id of [codeOnly1, codeOnly2, withItems]) {
+      expect((await svc.authorize(agent, id)).state).toBe('Authorized');
+      svc.beginPublication(agent, id);
+    }
+    const revision = deps.repo.loadWorkspace().revision;
+
+    deps.discovery.heads.set('app', sha('b'));
+    expect((await svc.observePublication(agent, codeOnly1)).state).toBe('Committed');
+    expect(deps.repo.loadWorkspace().revision).toBe(revision); // nothing in Governance changed
+    deps.discovery.heads.set('app', sha('9'));
+    deps.discovery.merged.set('app', new Set([sha('b'), sha('c')]));
+    expect((await svc.observePublication(agent, codeOnly2)).state).toBe('Committed'); // no recovery needed
+    expect(deps.repo.loadWorkspace().revision).toBe(revision);
+
+    expect((await svc.authorize(agent, internal)).state).toBe('Committed'); // its evaluation still holds
+    expect(deps.repo.loadWorkspace().revision).toBe(revision + 1);
+    deps.discovery.merged.set('app', new Set([sha('b'), sha('c'), sha('e')]));
+    expect((await svc.observePublication(agent, withItems)).state).toBe('RecoveryRequired'); // Governance did change
+  });
+
   test('partial publication is detected and never committed', async () => {
     const id = await authorizedExternal();
     expect((await svc.observePublication(agent, id)).state).toBe('Publishing'); // nothing moved yet

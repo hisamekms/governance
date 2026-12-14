@@ -117,6 +117,12 @@ describe('real adapters', () => {
     const record = repo.getChangeSet(cs.id)!;
     expect(() => repo.commitChangeSet(record, record.version, ws.revision - 1, ws, [])).toThrow(/revision/);
     expect(repo.loadWorkspace().revision).toBe(3);
+    // A commit that changes no record keeps the revision but still records the change set and its history.
+    const same = repo.commitChangeSet({ ...record, version: record.version + 1 }, record.version, ws.revision, ws, [{ actor: 'x', action: 'commit', changeSetId: cs.id, detail: {} }]);
+    expect(same.revision).toBe(3);
+    expect(repo.loadWorkspace().revision).toBe(3);
+    expect(repo.getChangeSet(cs.id)!.version).toBe(record.version + 1);
+    expect(repo.history({ changeSetId: cs.id })[0]).toMatchObject({ action: 'commit', governanceRevision: 3 });
     repo.close();
   });
 });

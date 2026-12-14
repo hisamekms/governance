@@ -164,9 +164,13 @@ export class SqliteGovernanceRepository implements Repo {
       const current = this.loadWorkspace();
       if (current.revision !== expectedRevision)
         throw new GovernanceError('conflict', `Governance revision is ${current.revision}, expected ${expectedRevision}`);
-      const revision = expectedRevision + 1;
-      this.db.prepare('UPDATE workspace SET revision = ?, updated_at = ? WHERE id = 1').run(revision, this.now());
-      this.writeState(current, next, revision, record.aggregate.id);
+      // A commit that changes no record (external code only) keeps the revision: other evaluations stay valid.
+      const unchanged = ChangeManagement.sameWorkspaceState(current, next);
+      const revision = unchanged ? expectedRevision : expectedRevision + 1;
+      if (!unchanged) {
+        this.db.prepare('UPDATE workspace SET revision = ?, updated_at = ? WHERE id = 1').run(revision, this.now());
+        this.writeState(current, next, revision, record.aggregate.id);
+      }
       this.putChangeSet(record, expectedVersion);
       this.audit(audit, revision);
       return { revision };

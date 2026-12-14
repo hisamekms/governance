@@ -59,6 +59,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - **評価**: 信頼された差分（Governance 自身のストア、または Git から自分で取った差分 + `dt show`）から AssessedChange を作り、変更ごとに before/after の実効ポリシーの join を適用する。policy と実装を同じ ChangeSet で変えても旧制約は残る。
 - **fingerprint** = sha256(canonical JSON of 内容, 外部 base/candidate, governance revision, Schema バージョン, 評価結果, 義務, ブロッカー, 反映先)。承認・証跡はこれに束縛され、再評価・改訂で引き継がない。
 - **認可**時に完全に再評価し、fingerprint か governance revision が変わっていれば Stale。
+- **Governance revision** は、Governance の記録（Policy・Binding・gov スコープ・定義型・Schema・定義）が実際に変わる確定のときだけ上がる。外部コードだけを反映する ChangeSet の確定では上がらない（確定と履歴は記録する）。以前は確定のたびに上げていたため、同時に認可した無関係な ChangeSet が、2 件目以降すべて回復待ちになっていた。記録が同じなら評価の前提も同じなので、上げないことで緩む不変条件はない。
 - **反映**: Governance がリポジトリ自身から反映を証明する（`infrastructure/src/git/discovery.ts` の `observe`）。監視 ref の base 以降の first-parent 履歴に、次のいずれかがあれば証明済み:
   - `exact`: candidate そのもの（fast-forward。上に後続コミットがあってもよい）
   - `merge`: candidate を取り込んだマージコミットで、その tree が `git merge-tree` によるクリーンなマージ結果と一致する（マージで未レビューの編集を混ぜていない）
@@ -115,4 +116,5 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - 管理者が 1 人だけだと、その人が提案した Policy 変更は自己承認できない（設計どおり）。2 人目の人間の管理者を管理 CLI で追加する。
 - 承認・反映の観測はポーリング（`observe_publication`）。Webhook はない。
 - main が動いた後の squash マージは内容の同一性を機械的に証明できないため、人間の管理者の回復か放棄が必要。
+- 同じ base から分かれた ChangeSet を `merge` で順に反映した場合、組み合わせた結果そのものは評価・検証していない（テキスト上のクリーンなマージだけを確かめる）。意味の衝突（片方がスコープを消し、もう片方がそこにコードを足す等）は検出しない。
 - `node:sqlite` は Node 22 で実験的機能。

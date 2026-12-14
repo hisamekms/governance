@@ -13,6 +13,7 @@ import type {
 import type { DefinitionRecords, SchemaValidator } from '../../definition/index.js';
 import type { GovernanceRecords } from '../../governance/index.js';
 import type { ChangeSetAggregate } from '../domain/change-set.js';
+import { canonicalJson } from '../../shared/canonical-json.js';
 
 /** The authenticated caller. Built by the edge (HTTP, MCP via HTTP) from a verified credential, never from input. */
 export interface Actor {
@@ -26,6 +27,17 @@ export interface WorkspaceState {
   readonly revision: number;
   readonly governance: GovernanceRecords;
   readonly definitions: DefinitionRecords;
+}
+
+/**
+ * Whether two workspace states hold the same records. A commit that changes nothing in Governance (a change set that
+ * only publishes external code) keeps the revision, so evaluations made against it stay valid.
+ */
+export function sameWorkspaceState(a: Omit<WorkspaceState, 'revision'>, b: Omit<WorkspaceState, 'revision'>): boolean {
+  const same = (x: ReadonlyMap<string, unknown>, y: ReadonlyMap<string, unknown>) =>
+    x.size === y.size && [...x].every(([k, v]) => y.has(k) && canonicalJson(v) === canonicalJson(y.get(k)));
+  return same(a.governance.policies, b.governance.policies) && same(a.governance.bindings, b.governance.bindings) && same(a.governance.scopes, b.governance.scopes)
+    && same(a.definitions.types, b.definitions.types) && same(a.definitions.schemas, b.definitions.schemas) && same(a.definitions.definitions, b.definitions.definitions);
 }
 
 export interface ApprovalMeta {
