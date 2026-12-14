@@ -61,6 +61,16 @@ context ChangeManagement "変更管理" {
   value Observation "観測" {
     target: String "反映先"
     observed: Revision? "観測 Revision"
+    /// 基準が動いた後に候補がマージされたコミット。中身が検証した候補と異なるので、ここでも検証が要る。
+    combined: Revision? "統合 Revision"
+  }
+
+  /// 統合 Revision（マージ結果）で信頼された検証者が実行した検証の結果。
+  value IntegrationEvidence "統合検証証跡" {
+    verifier: PrincipalId "検証者"
+    check: CheckName
+    revision: Revision "統合 Revision"
+    passed: Bool "合格"
   }
 
   /// 承認が義務を充足するか。提案者自身・別の評価への承認・人が必要な義務へのAI承認は充足しない。
@@ -83,5 +93,18 @@ context ChangeManagement "変更管理" {
   /// 各反映先が期待 Revision で観測された。
   function allPublished(targets: PublicationTarget[0..*], observations: Observation[0..*]): Bool {
     targets.every(t => observations.some(o => o.target == t.target && o.observed != null && o.observed == t.expected))
+  }
+
+  function integrationCheckPassed(ies: IntegrationEvidence[0..*], check: CheckName, revision: Revision?, proposer: PrincipalId): Bool {
+    ies.some(e => e.check == check && revision != null && e.revision == revision && e.passed && e.verifier != proposer)
+  }
+
+  function integrationObligationMet(o: Obligation, revision: Revision?, ies: IntegrationEvidence[0..*], proposer: PrincipalId): Bool {
+    match (o) { ApprovalNeeded { role } => true, VerificationNeeded { check } => integrationCheckPassed(ies, check, revision, proposer), }
+  }
+
+  /// マージ結果で反映された各反映先について、全検証義務がマージ結果でも合格している（承認は内容に対するもので、やり直さない）。
+  function integrated(os: Obligation[0..*], observations: Observation[0..*], ies: IntegrationEvidence[0..*], proposer: PrincipalId): Bool {
+    observations.every(o => o.combined == null || os.every(ob => integrationObligationMet(ob, o.combined, ies, proposer)))
   }
 }

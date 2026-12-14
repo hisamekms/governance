@@ -267,7 +267,7 @@ export const Relaxation = Strict({
 });
 export type Relaxation = Static<typeof Relaxation>;
 export const CHANGE_SET_STATES = [
-  'Draft', 'Evaluated', 'Authorized', 'Publishing', 'PublicationIncomplete', 'RecoveryRequired', 'Committed', 'Stale', 'Rejected', 'Cancelled',
+  'Draft', 'Evaluated', 'Authorized', 'Publishing', 'PublicationIncomplete', 'Integrating', 'RecoveryRequired', 'Committed', 'Stale', 'Rejected', 'Cancelled',
 ] as const;
 export const ChangeSetState = Enum(CHANGE_SET_STATES);
 export type ChangeSetState = (typeof CHANGE_SET_STATES)[number];
@@ -288,19 +288,31 @@ export const EvidenceRecord = Strict({
   at: Type.String(),
 });
 export type EvidenceRecord = Static<typeof EvidenceRecord>;
+/** A verification check run by a trusted verifier on a merge result (`revision`), not on the candidate. */
+export const IntegrationEvidenceRecord = Strict({
+  verifier: Identifier,
+  check: CheckName,
+  revision: Type.String(),
+  passed: Type.Boolean(),
+  detail: Type.String(),
+  at: Type.String(),
+});
+export type IntegrationEvidenceRecord = Static<typeof IntegrationEvidenceRecord>;
 export const PublicationTarget = Strict({ target: Type.String(), expected: Type.String() });
 export const PUBLICATION_PROOFS = ['exact', 'merge', 'tree'] as const;
 /**
  * Where a publication target was found. `observed` is the candidate when Governance proved the watched ref contains
  * exactly the reviewed content (`via`): the head is the candidate (`exact`), a first-parent commit is a clean merge of
  * the candidate (`merge`), or a first-parent commit since the base has the candidate's tree (`tree`, squash/rebase).
- * Otherwise `observed` is the head itself and `via` is null.
+ * Otherwise `observed` is the head itself and `via` is null. `combined` is the merge commit when the candidate was
+ * merged onto a moved base: its content is not the verified candidate, so the verification checks run there again.
  */
 export const Observation = Strict({
   target: Type.String(),
   observed: Type.Union([Type.String(), Type.Null()]),
   head: Type.Union([Type.String(), Type.Null()]),
   via: Type.Union([Enum(PUBLICATION_PROOFS), Type.Null()]),
+  combined: Type.Union([Type.String(), Type.Null()]),
 });
 export type Observation = Static<typeof Observation>;
 export const Evaluation = Strict({
@@ -328,6 +340,7 @@ export const ChangeSetView = Strict({
   approvals: Type.Array(ApprovalRecord),
   evidence: Type.Array(EvidenceRecord),
   observations: Type.Array(Observation),
+  integrationEvidence: Type.Array(IntegrationEvidenceRecord),
   note: Type.Optional(Type.String()),
   createdAt: Type.String(),
   updatedAt: Type.String(),
@@ -341,6 +354,8 @@ export const CompletionReport = Strict({
   unmet: Type.Array(Obligation),
   blockers: Type.Array(Type.String()),
   stale: Type.Boolean(),
+  /** Merge results awaiting their verification checks, by target, with the checks not yet passed there. */
+  integration: Type.Array(Strict({ target: Type.String(), revision: Type.String(), unmet: Type.Array(CheckName) })),
   next: Type.String(),
 });
 export type CompletionReport = Static<typeof CompletionReport>;
@@ -360,6 +375,14 @@ export const EvidenceRequest = Strict({
   detail: Type.String({ maxLength: 4000 }),
 });
 export type EvidenceRequest = Static<typeof EvidenceRequest>;
+export const IntegrationEvidenceRequest = Strict({
+  /** The merge result the check ran on: a `combined` revision Governance observed, never one the caller picks. */
+  revision: Type.String({ pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' }),
+  check: CheckName,
+  passed: Type.Boolean(),
+  detail: Type.String({ maxLength: 4000 }),
+});
+export type IntegrationEvidenceRequest = Static<typeof IntegrationEvidenceRequest>;
 export const EffectivePolicyQuery = Strict({
   scope: ScopeRef,
   target: Type.Optional(TargetKind),
@@ -393,7 +416,7 @@ export type ApiError = Static<typeof ApiError>;
 export const jsonSchemas = {
   ScopeRef, ScopeNode, DefinitionType, SchemaRecord, DefinitionInput, TypedDefinition, PolicyInput, Policy, PolicyRule,
   BindingInput, PolicyBinding, EffectivePolicy, Subject, ChangeItem, ProposeChangeRequest, ReviseChangeRequest,
-  ChangeSetView, CompletionReport, ApproveRequest, RejectRequest, EvidenceRequest, EffectivePolicyQuery, DefinitionQuery,
+  ChangeSetView, CompletionReport, ApproveRequest, RejectRequest, EvidenceRequest, IntegrationEvidenceRequest, EffectivePolicyQuery, DefinitionQuery,
   Principal, HistoryEntry, ApiError,
 } as const;
 export const toJsonSchema = (schema: TSchema): Record<string, unknown> => JSON.parse(JSON.stringify(schema)) as Record<string, unknown>;

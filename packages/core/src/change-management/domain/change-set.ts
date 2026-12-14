@@ -11,6 +11,7 @@ export type DomainApproval = CM.Approval;
 export type DomainEvidence = CM.Evidence;
 export type DomainPublicationTarget = CM.PublicationTarget;
 export type DomainObservation = CM.Observation;
+export type DomainIntegrationEvidence = CM.IntegrationEvidence;
 
 const committed = (cs: { id: CM.ChangeSetId; fingerprint: CM.Fingerprint }) => ({
   'ChangeManagement.ChangeSetCommitted': { type: 'ChangeManagement.ChangeSetCommitted', changeSetId: cs.id, fingerprint: cs.fingerprint } as const,
@@ -27,6 +28,7 @@ const evaluatedFields = (p: CM.EvaluateChangeSetParams) => ({
 });
 const evaluatedEvent = (cs: CM.ChangeSet, p: CM.EvaluateChangeSetParams): CM.ChangeSetEvaluated => ({ type: 'ChangeManagement.ChangeSetEvaluated', changeSetId: cs.id, fingerprint: p.fingerprint });
 const incompleteEvent = (cs: CM.ChangeSet): CM.PublicationIncompleteDetected => ({ type: 'ChangeManagement.PublicationIncompleteDetected', changeSetId: cs.id });
+const integrationEvent = (cs: CM.ChangeSet): CM.IntegrationAwaited => ({ type: 'ChangeManagement.IntegrationAwaited', changeSetId: cs.id });
 const recoveryEvent = (cs: CM.ChangeSet, reason: string): CM.RecoveryRequested => ({ type: 'ChangeManagement.RecoveryRequested', changeSetId: cs.id, reason });
 const staledEvent = (cs: CM.ChangeSet): CM.ChangeSetStaled => ({ type: 'ChangeManagement.ChangeSetStaled', changeSetId: cs.id });
 const cancelledEvent = (cs: CM.ChangeSet): CM.ChangeSetCancelled => ({ type: 'ChangeManagement.ChangeSetCancelled', changeSetId: cs.id });
@@ -111,6 +113,25 @@ export const changeSetCommands: CM.ChangeSetCommands = {
     PublicationIncomplete: (cs) => ok({ Committed: { set: {}, events: committed(cs) } }),
   }),
 
+  awaitIntegration: CM.decideAwaitIntegrationChangeSet({
+    Publishing: (cs, { observations }) => ok({ Integrating: { set: { observations, integrationEvidence: [] }, events: { 'ChangeManagement.IntegrationAwaited': integrationEvent(cs) } } }),
+    PublicationIncomplete: (cs, { observations }) => ok({ Integrating: { set: { observations, integrationEvidence: [] }, events: { 'ChangeManagement.IntegrationAwaited': integrationEvent(cs) } } }),
+  }),
+
+  recordIntegrationEvidence: CM.decideRecordIntegrationEvidenceChangeSet({
+    Integrating: (cs, { submitted }) =>
+      ok({
+        Integrating: {
+          set: { integrationEvidence: [...cs.integrationEvidence.filter((e) => e.check !== submitted.check || e.revision !== submitted.revision), submitted] },
+          events: { 'ChangeManagement.IntegrationEvidenceRecorded': { type: 'ChangeManagement.IntegrationEvidenceRecorded', changeSetId: cs.id, submitted } },
+        },
+      }),
+  }),
+
+  confirmIntegration: CM.decideConfirmIntegrationChangeSet({
+    Integrating: (cs) => ok({ Committed: { set: {}, events: committed(cs) } }),
+  }),
+
   reportIncomplete: CM.decideReportIncompleteChangeSet({
     Publishing: (cs, { observations }) => ok({ PublicationIncomplete: { set: { observations }, events: { 'ChangeManagement.PublicationIncompleteDetected': incompleteEvent(cs) } } }),
     PublicationIncomplete: (cs, { observations }) => ok({ PublicationIncomplete: { set: { observations }, events: { 'ChangeManagement.PublicationIncompleteDetected': incompleteEvent(cs) } } }),
@@ -119,6 +140,7 @@ export const changeSetCommands: CM.ChangeSetCommands = {
   requireRecovery: CM.decideRequireRecoveryChangeSet({
     Publishing: (cs, { reason }) => ok({ RecoveryRequired: { set: { reason }, events: { 'ChangeManagement.RecoveryRequested': recoveryEvent(cs, reason) } } }),
     PublicationIncomplete: (cs, { reason }) => ok({ RecoveryRequired: { set: { reason }, events: { 'ChangeManagement.RecoveryRequested': recoveryEvent(cs, reason) } } }),
+    Integrating: (cs, { reason }) => ok({ RecoveryRequired: { set: { reason }, events: { 'ChangeManagement.RecoveryRequested': recoveryEvent(cs, reason) } } }),
   }),
 
   recover: CM.decideRecoverChangeSet({

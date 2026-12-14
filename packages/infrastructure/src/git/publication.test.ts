@@ -33,20 +33,28 @@ afterEach(() => rmSync(repo, { recursive: true, force: true }));
 
 describe('publication proof', () => {
   test('nothing merged yet: not proven, head reported', async () => {
-    expect(await observe(candidate, base)).toEqual({ target: 'app', observed: base, head: base, via: null });
+    expect(await observe(candidate, base)).toEqual({ target: 'app', observed: base, head: base, via: null, combined: null });
   });
 
   test('fast-forward, also with later commits on top', async () => {
     git('merge', '-q', '--ff-only', 'feature');
     expect((await observe(candidate, base)).via).toBe('exact');
     const later = commit({ 'b.txt': 'b2\n' }, 'later');
-    expect(await observe(candidate, base)).toMatchObject({ observed: candidate, head: later, via: 'exact' });
+    expect(await observe(candidate, base)).toMatchObject({ observed: candidate, head: later, via: 'exact', combined: null });
   });
 
-  test('merge commit after main moved on (clean merge)', async () => {
+  test('merge commit after main moved on (clean merge): the merge result is reported for verification', async () => {
     commit({ 'b.txt': 'b-main\n' }, 'main moved');
     git('merge', '-q', '--no-ff', '--no-edit', 'feature');
-    expect(await observe(candidate, base)).toMatchObject({ observed: candidate, via: 'merge' });
+    const merge = git('rev-parse', 'HEAD');
+    expect(await observe(candidate, base)).toMatchObject({ observed: candidate, via: 'merge', combined: merge });
+    commit({ 'b.txt': 'b-later\n' }, 'later');
+    expect(await observe(candidate, base)).toMatchObject({ via: 'merge', combined: merge }); // the merge commit, not the head
+  });
+
+  test('merge commit onto an unchanged base: the content is the candidate, nothing more to verify', async () => {
+    git('merge', '-q', '--no-ff', '--no-edit', 'feature');
+    expect(await observe(candidate, base)).toMatchObject({ observed: candidate, via: 'merge', combined: null });
   });
 
   test('a merge commit carrying unreviewed edits is not proof', async () => {

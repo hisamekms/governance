@@ -53,7 +53,7 @@ domain は純粋（application・infra・Node API に依存しない）／他 BC
 ## 5. ChangeSet
 
 DomainTrail モデル `models/change-management/change-set.dt` が正本。状態:
-Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIncomplete | RecoveryRequired) / Committed（内部のみ）、および Stale・Rejected・Cancelled。
+Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIncomplete | Integrating → Committed | RecoveryRequired) / Committed（内部のみ）、および Stale・Rejected・Cancelled。
 
 - 仕様書の Reviewing は Evaluated に統合した（Evaluated の間に承認・証跡を集める）。
 - **評価**: 信頼された差分（Governance 自身のストア、または Git から自分で取った差分 + `dt show`）から AssessedChange を作り、変更ごとに before/after の実効ポリシーの join を適用する。policy と実装を同じ ChangeSet で変えても旧制約は残る。
@@ -65,6 +65,12 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
   - `merge`: candidate を取り込んだマージコミットで、その tree が `git merge-tree` によるクリーンなマージ結果と一致する（マージで未レビューの編集を混ぜていない）
   - `tree`: tree が candidate と一致するコミット（base が動いていない状態での squash・rebase）
   証明できない場合（main が動いた後の squash、編集入りのマージ等）は Committed にしない。全対象が証明されたら Committed、一部だけ動いた場合は PublicationIncomplete。Governance 状態が評価後に変わっていれば RecoveryRequired。
+- **統合検証**（Integrating）: `merge` で証明した反映のうち、マージコミットの tree が candidate の tree と異なるもの（base が動いた後のマージ）は、観測に `combined`（そのマージコミット）を付ける。マージ結果は誰も評価・検証していないため、全反映先が証明されても確定せず Integrating に移り、評価の検証義務（VerificationNeeded）をマージ結果でも満たすまで待つ（モデルの `integrated`、`confirmPublication` の `noUnverifiedIntegration`）。
+  - 統合検証証跡（`recordIntegrationEvidence`、HTTP `POST /api/change-sets/:id/integration-evidence`、MCP `submit_integration_evidence`）は、その検証項目に割り当てられた verifier だけが、観測した `combined` revision に対してだけ記録できる（それ以外は NotCombinedRevision）。同じ revision・検証項目は最新の 1 件だけを数える。
+  - 全統合 revision で全検証義務が合格したら、`observe_publication` が確定する（`confirmIntegration`。Governance revision が評価時と違えば RecoveryRequired）。承認はやり直さない。承認は差分（内容）に対する判断で、マージで内容は変えていない（クリーンなマージであることは証明済み）ため。
+  - 失敗している間は確定しない。main はすでに動いているので、main を直す変更を新しい ChangeSet で出すか、人間の管理者が RecoveryRequired に移して回復・放棄する。
+  - base が動いていないマージ（tree が candidate と同じ）、fast-forward、`tree` 証明は、検証済みの内容そのものなので統合検証は不要。
+  - 以前は `merge` 証明でそのまま確定していたため、同じ base から分かれた 2 つの ChangeSet を順にマージすると、組み合わせた結果を誰も検証しないまま Committed になっていた（片方がスコープを消し、もう片方がそこにコードを足す等の意味の衝突を見逃す）。
 - 証明できない反映は、人間の管理者が RecoveryRequired に移し、証明できる状態に整えて回復（Committed）するか、放棄（Cancelled。何も確定しない。main 上の実際の内容は新しい ChangeSet で統治し直す）する。分散トランザクションは使わない。内部のみの変更は SQLite の 1 トランザクション（OCC: ChangeSet version と workspace revision）で現在状態と履歴を書く。
 - 改訂（revise）は Draft / Evaluated / Stale から Draft に戻し、評価・承認・証跡を捨てる。
 - **証跡は検証項目ごとに最新の 1 件だけを数える**（`recordEvidence` が同じ検証項目の古い証跡を置き換える）。CI の再実行はできる。後から失敗すれば未充足に戻り、再実行で成功すれば充足する。以前は成功が 1 件あれば充足としていたため、不安定なテストを成功するまで再実行して通せ、承認後に出た失敗も無視されていた。過去の実行（成否）は履歴に残る。
@@ -99,10 +105,10 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 |---|---|---|
 | ChangeSet・Policy・Binding の状態機械と事前条件 | `dt check`（静的）＋ DT 生成コントラクトテスト＋モデルベーステスト（fast-check、seed 固定） | 実行・通過 |
 | 解決の束の性質（可換・結合・冪等・単調、緩和の健全性） | fast-check PBT | 実行・通過。証明ではない |
-| ユースケース（自己承認拒否、承認の取り消し、fingerprint 束縛、Stale、緩和検出、fail closed、スコープ移行、部分反映、回復権限ほか） | vitest（インメモリ） | 実行・通過 |
+| ユースケース（自己承認拒否、承認の取り消し、fingerprint 束縛、Stale、緩和検出、fail closed、スコープ移行、部分反映、統合検証、回復権限ほか） | vitest（インメモリ） | 実行・通過 |
 | SQLite・Ajv・Git・dt の実アダプタ | 統合テスト | 実行・通過 |
 | HTTP＋MCP＋管理 CLI のエンドツーエンド、Governance 自身のリポジトリでのドッグフーディング | `tests/e2e` | 実行・通過 |
-| 運用シナリオ（ビルド済みのバックエンド・stdio の MCP サーバ・管理 CLI を実プロセスで起動し、提案〜反映、不正の拒否、Stale、ポリシー有効化と緩和、マージコミットでの反映の証明と、main が動いた後の squash を証明できず回復・放棄に回すこと、回復・放棄、改名検出の 51 項目） | `tests/e2e/scenario.test.ts` | 実行・通過 |
+| 運用シナリオ（ビルド済みのバックエンド・stdio の MCP サーバ・管理 CLI を実プロセスで起動し、提案〜反映、不正の拒否、Stale、ポリシー有効化と緩和、マージコミットでの反映の証明と、main が動いた後の squash を証明できず回復・放棄に回すこと、回復・放棄、マージ結果での統合検証、改名検出の 55 項目） | `tests/e2e/scenario.test.ts` | 実行・通過 |
 | 依存規則 | dependency-cruiser（違反検出をプローブで確認済み） | CI で実行 |
 | テストコードの型 | `npm run build` が `tsconfig.test.json`（全テスト・`tests/`・`vitest.config.ts`、出力なし）も型検査する | CI で実行 |
 | TLA+ 等による網羅的モデル検査 | `dt verify` は DomainTrail 0.17.1 で「TLA+ rule verification is not available yet」 | **未検証** |
@@ -116,5 +122,5 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - 管理者が 1 人だけだと、その人が提案した Policy 変更は自己承認できない（設計どおり）。2 人目の人間の管理者を管理 CLI で追加する。
 - 承認・反映の観測はポーリング（`observe_publication`）。Webhook はない。
 - main が動いた後の squash マージは内容の同一性を機械的に証明できないため、人間の管理者の回復か放棄が必要。
-- 同じ base から分かれた ChangeSet を `merge` で順に反映した場合、組み合わせた結果そのものは評価・検証していない（テキスト上のクリーンなマージだけを確かめる）。意味の衝突（片方がスコープを消し、もう片方がそこにコードを足す等）は検出しない。
+- 同じ base から分かれた ChangeSet を `merge` で順に反映した場合、マージ結果では検証義務（CI）だけを再実行する。評価（影響分析・実効ポリシー・ブロッカー）はやり直さないので、マージ結果で初めて生じる Policy 上の問題（片方が消したスコープにもう片方がコードを足す等）は、CI が失敗しない限り検出しない。
 - `node:sqlite` は Node 22 で実験的機能。

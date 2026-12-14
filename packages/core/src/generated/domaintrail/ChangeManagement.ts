@@ -168,9 +168,38 @@ export interface PublicationIncompleteChangeSet extends ChangeSetCommon {
 }
 
 /**
+ * 統合検証待ち
+ * 全反映先で反映を確認したが、基準が動いた後にマージされた反映先がある。組み合わせた結果（統合 Revision）は
+ * 誰も検証していないので、検証義務をそこでも満たすまで確定しない。
+ * @invariant integer.governanceRevision: governanceRevision contains only integers
+ * @invariant integratingPublished (全反映先は反映済み): allPublished(targets, observations)
+ * @invariant integrationEvidenceForCombined (統合検証証跡は観測した統合 Revision に対するもの): integrationEvidence.every(e => e.verifier != proposer && observations.some(o => o.combined != null && o.combined == e.revision))
+ * @see models/change-management/change-set.dt:69
+ */
+export interface IntegratingChangeSet extends ChangeSetCommon {
+    readonly state: 'Integrating';
+    /** 評価フィンガープリント */
+    readonly fingerprint: Fingerprint;
+    /** 評価時の Governance Revision */
+    readonly governanceRevision: number;
+    /** 義務 */
+    readonly obligations: readonly Obligation[];
+    /** 反映先 */
+    readonly targets: readonly PublicationTarget[];
+    /** 承認 */
+    readonly approvals: readonly Approval[];
+    /** 検証証跡 */
+    readonly evidence: readonly Evidence[];
+    /** 観測 */
+    readonly observations: readonly Observation[];
+    /** 統合検証証跡 */
+    readonly integrationEvidence: readonly IntegrationEvidence[];
+}
+
+/**
  * 回復が必要
  * 外部反映後に Governance 側の確定ができなかった。人による整合回復が必要。
- * @see models/change-management/change-set.dt:68
+ * @see models/change-management/change-set.dt:85
  */
 export interface RecoveryRequiredChangeSet extends ChangeSetCommon {
     readonly state: 'RecoveryRequired';
@@ -186,7 +215,7 @@ export interface RecoveryRequiredChangeSet extends ChangeSetCommon {
  * 確定
  * 確定済み。
  * @invariant committedFingerprint (確定した評価を保持): fingerprint.length == 64
- * @see models/change-management/change-set.dt:75
+ * @see models/change-management/change-set.dt:92
  */
 export interface CommittedChangeSet extends ChangeSetCommon {
     readonly state: 'Committed';
@@ -197,7 +226,7 @@ export interface CommittedChangeSet extends ChangeSetCommon {
 /**
  * 陳腐化
  * 評価後に基準 Revision または Policy が変わった。再評価が必要。
- * @see models/change-management/change-set.dt:81
+ * @see models/change-management/change-set.dt:98
  */
 export interface StaleChangeSet extends ChangeSetCommon {
     readonly state: 'Stale';
@@ -205,7 +234,7 @@ export interface StaleChangeSet extends ChangeSetCommon {
 
 /**
  * 却下
- * @see models/change-management/change-set.dt:82
+ * @see models/change-management/change-set.dt:99
  */
 export interface RejectedChangeSet extends ChangeSetCommon {
     readonly state: 'Rejected';
@@ -217,7 +246,7 @@ export interface RejectedChangeSet extends ChangeSetCommon {
 
 /**
  * 取消
- * @see models/change-management/change-set.dt:86
+ * @see models/change-management/change-set.dt:103
  */
 export interface CancelledChangeSet extends ChangeSetCommon {
     readonly state: 'Cancelled';
@@ -228,7 +257,7 @@ export interface CancelledChangeSet extends ChangeSetCommon {
  * 変更管理の単位。候補内容は評価で固定され、承認と証跡はその評価のフィンガープリントに結び付く。
  * @see models/change-management/change-set.dt:5
  */
-export type ChangeSet = DraftChangeSet | EvaluatedChangeSet | AuthorizedChangeSet | PublishingChangeSet | PublicationIncompleteChangeSet | RecoveryRequiredChangeSet | CommittedChangeSet | StaleChangeSet | RejectedChangeSet | CancelledChangeSet;
+export type ChangeSet = DraftChangeSet | EvaluatedChangeSet | AuthorizedChangeSet | PublishingChangeSet | PublicationIncompleteChangeSet | IntegratingChangeSet | RecoveryRequiredChangeSet | CommittedChangeSet | StaleChangeSet | RejectedChangeSet | CancelledChangeSet;
 
 /**
  * Restores a trusted ChangeSet value after caller-side decoding, validation and migration.
@@ -243,7 +272,7 @@ export const restoreChangeSet = (trusted: ChangeSet): ChangeSet => trusted;
  */
 export const ChangeSetShape: Shape = {
     fields: ['id', 'proposer', 'contentDigest'],
-    states: { Draft: [], Evaluated: ['fingerprint', 'governanceRevision', 'obligations', 'blockers', 'targets', 'approvals', 'evidence'], Authorized: ['fingerprint', 'governanceRevision', 'obligations', 'targets', 'approvals', 'evidence'], Publishing: ['fingerprint', 'governanceRevision', 'obligations', 'targets', 'approvals', 'evidence'], PublicationIncomplete: ['fingerprint', 'governanceRevision', 'obligations', 'targets', 'approvals', 'evidence', 'observations'], RecoveryRequired: ['fingerprint', 'targets', 'reason'], Committed: ['fingerprint'], Stale: [], Rejected: ['rejectedBy', 'reason'], Cancelled: [] },
+    states: { Draft: [], Evaluated: ['fingerprint', 'governanceRevision', 'obligations', 'blockers', 'targets', 'approvals', 'evidence'], Authorized: ['fingerprint', 'governanceRevision', 'obligations', 'targets', 'approvals', 'evidence'], Publishing: ['fingerprint', 'governanceRevision', 'obligations', 'targets', 'approvals', 'evidence'], PublicationIncomplete: ['fingerprint', 'governanceRevision', 'obligations', 'targets', 'approvals', 'evidence', 'observations'], Integrating: ['fingerprint', 'governanceRevision', 'obligations', 'targets', 'approvals', 'evidence', 'observations', 'integrationEvidence'], RecoveryRequired: ['fingerprint', 'targets', 'reason'], Committed: ['fingerprint'], Stale: [], Rejected: ['rejectedBy', 'reason'], Cancelled: [] },
 };
 
 /**
@@ -309,8 +338,20 @@ export function checkPublicationIncompleteChangeSet(changeSet: PublicationIncomp
 }
 
 /**
+ * The invariants of ChangeSet in state Integrating (the aggregate's, by `checkChangeSetCommon`, and the state's) that an aggregate violates, in declaration order.
+ * @see models/change-management/change-set.dt:69
+ */
+export function checkIntegratingChangeSet(changeSet: IntegratingChangeSet): readonly ('integer.governanceRevision' | 'integratingPublished' | 'integrationEvidenceForCombined')[] {
+    const violated: ('integer.governanceRevision' | 'integratingPublished' | 'integrationEvidenceForCombined')[] = [...checkChangeSetCommon(changeSet)];
+    if (!Number.isInteger(changeSet.governanceRevision)) violated.push('integer.governanceRevision');
+    if (!(allPublished(changeSet.targets, changeSet.observations))) violated.push('integratingPublished');
+    if (!(changeSet.integrationEvidence.every((e) => !(e.verifier === changeSet.proposer) && changeSet.observations.some((o) => (o.combined !== undefined) && (o.combined === e.revision))))) violated.push('integrationEvidenceForCombined');
+    return violated;
+}
+
+/**
  * The invariants of ChangeSet in state RecoveryRequired (the aggregate's, by `checkChangeSetCommon`, and the state's) that an aggregate violates, in declaration order.
- * @see models/change-management/change-set.dt:68
+ * @see models/change-management/change-set.dt:85
  */
 export function checkRecoveryRequiredChangeSet(changeSet: RecoveryRequiredChangeSet): readonly never[] {
     return checkChangeSetCommon(changeSet);
@@ -318,7 +359,7 @@ export function checkRecoveryRequiredChangeSet(changeSet: RecoveryRequiredChange
 
 /**
  * The invariants of ChangeSet in state Committed (the aggregate's, by `checkChangeSetCommon`, and the state's) that an aggregate violates, in declaration order.
- * @see models/change-management/change-set.dt:75
+ * @see models/change-management/change-set.dt:92
  */
 export function checkCommittedChangeSet(changeSet: CommittedChangeSet): readonly 'committedFingerprint'[] {
     const violated: 'committedFingerprint'[] = [...checkChangeSetCommon(changeSet)];
@@ -328,7 +369,7 @@ export function checkCommittedChangeSet(changeSet: CommittedChangeSet): readonly
 
 /**
  * The invariants of ChangeSet in state Stale (the aggregate's, by `checkChangeSetCommon`, and the state's) that an aggregate violates, in declaration order.
- * @see models/change-management/change-set.dt:81
+ * @see models/change-management/change-set.dt:98
  */
 export function checkStaleChangeSet(changeSet: StaleChangeSet): readonly never[] {
     return checkChangeSetCommon(changeSet);
@@ -336,7 +377,7 @@ export function checkStaleChangeSet(changeSet: StaleChangeSet): readonly never[]
 
 /**
  * The invariants of ChangeSet in state Rejected (the aggregate's, by `checkChangeSetCommon`, and the state's) that an aggregate violates, in declaration order.
- * @see models/change-management/change-set.dt:82
+ * @see models/change-management/change-set.dt:99
  */
 export function checkRejectedChangeSet(changeSet: RejectedChangeSet): readonly never[] {
     return checkChangeSetCommon(changeSet);
@@ -344,7 +385,7 @@ export function checkRejectedChangeSet(changeSet: RejectedChangeSet): readonly n
 
 /**
  * The invariants of ChangeSet in state Cancelled (the aggregate's, by `checkChangeSetCommon`, and the state's) that an aggregate violates, in declaration order.
- * @see models/change-management/change-set.dt:86
+ * @see models/change-management/change-set.dt:103
  */
 export function checkCancelledChangeSet(changeSet: CancelledChangeSet): readonly never[] {
     return checkChangeSetCommon(changeSet);
@@ -354,13 +395,14 @@ export function checkCancelledChangeSet(changeSet: CancelledChangeSet): readonly
  * The invariants of ChangeSet in the state it is in that an aggregate violates (see the check of each state).
  * @see models/change-management/change-set.dt:5
  */
-export function checkChangeSet(changeSet: ChangeSet): readonly ('integer.governanceRevision' | 'approvalsForThisEvaluation' | 'evidenceForThisEvaluation' | 'obligationsMet' | 'hasTargets' | 'publishingObligationsMet' | 'notAllPublished' | 'committedFingerprint')[] {
+export function checkChangeSet(changeSet: ChangeSet): readonly ('integer.governanceRevision' | 'approvalsForThisEvaluation' | 'evidenceForThisEvaluation' | 'obligationsMet' | 'hasTargets' | 'publishingObligationsMet' | 'notAllPublished' | 'integratingPublished' | 'integrationEvidenceForCombined' | 'committedFingerprint')[] {
     switch (changeSet.state) {
         case 'Draft': return checkDraftChangeSet(changeSet);
         case 'Evaluated': return checkEvaluatedChangeSet(changeSet);
         case 'Authorized': return checkAuthorizedChangeSet(changeSet);
         case 'Publishing': return checkPublishingChangeSet(changeSet);
         case 'PublicationIncomplete': return checkPublicationIncompleteChangeSet(changeSet);
+        case 'Integrating': return checkIntegratingChangeSet(changeSet);
         case 'RecoveryRequired': return checkRecoveryRequiredChangeSet(changeSet);
         case 'Committed': return checkCommittedChangeSet(changeSet);
         case 'Stale': return checkStaleChangeSet(changeSet);
@@ -371,7 +413,7 @@ export function checkChangeSet(changeSet: ChangeSet): readonly ('integer.governa
 
 /**
  * The parameters of ChangeSet.propose, by name.
- * @see models/change-management/change-set.dt:88
+ * @see models/change-management/change-set.dt:105
  */
 export interface ProposeChangeSetParams {
     /** ChangeSet ID */
@@ -386,7 +428,7 @@ export interface ProposeChangeSetParams {
  * ChangeSet.propose (new -> Draft) — factory
  * 提案する
  * @emits ChangeSetProposed — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:88
+ * @see models/change-management/change-set.dt:105
  */
 export type ProposeChangeSetCommand = (
     params: ProposeChangeSetParams,
@@ -402,7 +444,7 @@ export type ProposeChangeSetCommand = (
  * Each outcome gives the fields of `set`; the generated bound constructor supplies the aggregate shape, targets, availability, and contract checks.
  * new -> Draft — set: every field
  * @emits ChangeSetProposed — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:88
+ * @see models/change-management/change-set.dt:105
  */
 export type ProposeChangeSetDecision = (
     params: ProposeChangeSetParams,
@@ -416,7 +458,7 @@ export type ProposeChangeSetDecision = (
 /**
  * The first postcondition of ChangeSet.propose that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:88
+ * @see models/change-management/change-set.dt:105
  */
 export function checkProposeChangeSetEnsures(params: ProposeChangeSetParams, value: SuccessOf<ProposeChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:propose.changes.id' | 'ChangeManagement.ChangeSet:propose.changes.proposer' | 'ChangeManagement.ChangeSet:propose.changes.contentDigest'> | undefined {
     if ('Draft' in value && value.Draft !== undefined) {
@@ -429,7 +471,7 @@ export function checkProposeChangeSetEnsures(params: ProposeChangeSetParams, val
 /**
  * Build the ChangeSet.propose command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:88
+ * @see models/change-management/change-set.dt:105
  */
 export function decideProposeChangeSet(decision: ProposeChangeSetDecision): ProposeChangeSetCommand {
     const targets = {} as const;
@@ -446,7 +488,7 @@ export function decideProposeChangeSet(decision: ProposeChangeSetDecision): Prop
 
 /**
  * The parameters of ChangeSet.revise, by name.
- * @see models/change-management/change-set.dt:94
+ * @see models/change-management/change-set.dt:111
  */
 export interface ReviseChangeSetParams {
     /** 評価フィンガープリント */
@@ -459,7 +501,7 @@ export interface ReviseChangeSetParams {
  * 内容を変更する。評価済み・陳腐化した変更も下書きに戻り、評価・承認・証跡はすべて捨てられる。
  * @changes contentDigest
  * @emits nothing
- * @see models/change-management/change-set.dt:94
+ * @see models/change-management/change-set.dt:111
  */
 export type ReviseChangeSetCommand = (
     changeSet: DraftChangeSet | EvaluatedChangeSet | StaleChangeSet,
@@ -478,7 +520,7 @@ export type ReviseChangeSetCommand = (
  * Draft -> Draft — set: contentDigest; carried over: id, proposer
  * Evaluated -> Draft — set: contentDigest; carried over: id, proposer; dropped: fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence
  * Stale -> Draft — set: contentDigest; carried over: id, proposer
- * @see models/change-management/change-set.dt:94
+ * @see models/change-management/change-set.dt:111
  */
 export type ReviseChangeSetDecision = {
     /** @emits nothing */
@@ -507,7 +549,7 @@ export type ReviseChangeSetDecision = {
 /**
  * The first postcondition of ChangeSet.revise that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:94
+ * @see models/change-management/change-set.dt:111
  */
 export function checkReviseChangeSetEnsures(changeSet: DraftChangeSet | EvaluatedChangeSet | StaleChangeSet, params: ReviseChangeSetParams, value: SuccessOf<ReviseChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:revise.changes.contentDigest' | 'ChangeManagement.ChangeSet:revise->Draft.unchanged.id' | 'ChangeManagement.ChangeSet:revise->Draft.unchanged.proposer'> | undefined {
     if ('Draft' in value && value.Draft !== undefined && changeSet.state === 'Draft') {
@@ -530,7 +572,7 @@ export function checkReviseChangeSetEnsures(changeSet: DraftChangeSet | Evaluate
 /**
  * Build the ChangeSet.revise command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:94
+ * @see models/change-management/change-set.dt:111
  */
 export function decideReviseChangeSet(decision: ReviseChangeSetDecision): ReviseChangeSetCommand {
     const targets = { 'Draft': 'Draft' } as const;
@@ -547,7 +589,7 @@ export function decideReviseChangeSet(decision: ReviseChangeSetDecision): Revise
 
 /**
  * The parameters of ChangeSet.evaluate, by name.
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
 export interface EvaluateChangeSetParams {
     /** 評価フィンガープリント */
@@ -568,7 +610,7 @@ export interface EvaluateChangeSetParams {
  * @requires knownRevision else InvalidEvaluation: governanceRevision >= 0
  * @changes fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence
  * @emits ChangeSetEvaluated — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
 export type EvaluateChangeSetCommand = (
     changeSet: DraftChangeSet | StaleChangeSet,
@@ -587,7 +629,7 @@ export type EvaluateChangeSetCommand = (
  * @changes fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence
  * Draft -> Evaluated — set: fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence; carried over: id, proposer, contentDigest
  * Stale -> Evaluated — set: fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence; carried over: id, proposer, contentDigest
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
 export type EvaluateChangeSetDecision = {
     /** @emits ChangeSetEvaluated — exactly once when the command succeeds */
@@ -608,7 +650,7 @@ export type EvaluateChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.evaluate that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
 export function checkEvaluateChangeSetRequires(_changeSet: DraftChangeSet | StaleChangeSet, params: EvaluateChangeSetParams): 'knownRevision' | undefined {
     if (!(params.governanceRevision >= 0)) return 'knownRevision';
@@ -618,7 +660,7 @@ export function checkEvaluateChangeSetRequires(_changeSet: DraftChangeSet | Stal
 /**
  * The first postcondition of ChangeSet.evaluate that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
 export function checkEvaluateChangeSetEnsures(changeSet: DraftChangeSet | StaleChangeSet, params: EvaluateChangeSetParams, value: SuccessOf<EvaluateChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:evaluate.changes.fingerprint' | 'ChangeManagement.ChangeSet:evaluate.changes.governanceRevision' | 'ChangeManagement.ChangeSet:evaluate.changes.obligations' | 'ChangeManagement.ChangeSet:evaluate.changes.blockers' | 'ChangeManagement.ChangeSet:evaluate.changes.targets' | 'ChangeManagement.ChangeSet:evaluate.changes.approvals' | 'ChangeManagement.ChangeSet:evaluate.changes.evidence' | 'ChangeManagement.ChangeSet:evaluate->Evaluated.unchanged.id' | 'ChangeManagement.ChangeSet:evaluate->Evaluated.unchanged.proposer' | 'ChangeManagement.ChangeSet:evaluate->Evaluated.unchanged.contentDigest'> | undefined {
     if ('Evaluated' in value && value.Evaluated !== undefined && changeSet.state === 'Draft') {
@@ -650,7 +692,7 @@ export function checkEvaluateChangeSetEnsures(changeSet: DraftChangeSet | StaleC
 /**
  * Build the ChangeSet.evaluate command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
 export function decideEvaluateChangeSet(decision: EvaluateChangeSetDecision): EvaluateChangeSetCommand {
     const targets = { 'Evaluated': 'Evaluated' } as const;
@@ -677,7 +719,7 @@ export function decideEvaluateChangeSet(decision: EvaluateChangeSetDecision): Ev
 
 /**
  * The parameters of ChangeSet.approve, by name.
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
 export interface ApproveChangeSetParams {
     /** 承認 */
@@ -691,7 +733,7 @@ export interface ApproveChangeSetParams {
  * @requires sameEvaluation (同じ評価への承認) else FingerprintMismatch: approval.fingerprint == fingerprint
  * @changes approvals
  * @emits ApprovalRecorded — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
 export type ApproveChangeSetCommand = (
     changeSet: EvaluatedChangeSet,
@@ -710,7 +752,7 @@ export type ApproveChangeSetCommand = (
  * @requires sameEvaluation (同じ評価への承認) else FingerprintMismatch: approval.fingerprint == fingerprint
  * @changes approvals
  * Evaluated -> Evaluated — set: approvals; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, blockers, targets, evidence
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
 export type ApproveChangeSetDecision = {
     /** @emits ApprovalRecorded — exactly once when the command succeeds */
@@ -724,7 +766,7 @@ export type ApproveChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.approve that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
 export function checkApproveChangeSetRequires(changeSet: EvaluatedChangeSet, params: ApproveChangeSetParams): 'notProposer' | 'sameEvaluation' | undefined {
     if (!(!(params.approval.approver === changeSet.proposer))) return 'notProposer';
@@ -735,7 +777,7 @@ export function checkApproveChangeSetRequires(changeSet: EvaluatedChangeSet, par
 /**
  * The first postcondition of ChangeSet.approve that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
 export function checkApproveChangeSetEnsures(changeSet: EvaluatedChangeSet, params: ApproveChangeSetParams, value: SuccessOf<ApproveChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:approve.changes.approvals' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.id' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.proposer' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.governanceRevision' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.obligations' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.blockers' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.targets' | 'ChangeManagement.ChangeSet:approve->Evaluated.unchanged.evidence'> | undefined {
     if ('Evaluated' in value && value.Evaluated !== undefined && changeSet.state === 'Evaluated') {
@@ -755,7 +797,7 @@ export function checkApproveChangeSetEnsures(changeSet: EvaluatedChangeSet, para
 /**
  * Build the ChangeSet.approve command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
 export function decideApproveChangeSet(decision: ApproveChangeSetDecision): ApproveChangeSetCommand {
     const targets = { 'Evaluated': 'Evaluated' } as const;
@@ -784,7 +826,7 @@ export function decideApproveChangeSet(decision: ApproveChangeSetDecision): Appr
 
 /**
  * The parameters of ChangeSet.withdrawApproval, by name.
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
 export interface WithdrawApprovalChangeSetParams {
     /** 主体ID */
@@ -798,7 +840,7 @@ export interface WithdrawApprovalChangeSetParams {
  * @requires hasApproval (取り消す承認がある) else NoApproval: approvals.some(a => a.approver == approver)
  * @changes approvals
  * @emits ApprovalWithdrawn — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
 export type WithdrawApprovalChangeSetCommand = (
     changeSet: EvaluatedChangeSet,
@@ -816,7 +858,7 @@ export type WithdrawApprovalChangeSetCommand = (
  * @requires hasApproval (取り消す承認がある) else NoApproval: approvals.some(a => a.approver == approver)
  * @changes approvals
  * Evaluated -> Evaluated — set: approvals; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, blockers, targets, evidence
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
 export type WithdrawApprovalChangeSetDecision = {
     /** @emits ApprovalWithdrawn — exactly once when the command succeeds */
@@ -830,7 +872,7 @@ export type WithdrawApprovalChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.withdrawApproval that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
 export function checkWithdrawApprovalChangeSetRequires(changeSet: EvaluatedChangeSet, params: WithdrawApprovalChangeSetParams): 'hasApproval' | undefined {
     if (!(changeSet.approvals.some((a) => a.approver === params.approver))) return 'hasApproval';
@@ -840,7 +882,7 @@ export function checkWithdrawApprovalChangeSetRequires(changeSet: EvaluatedChang
 /**
  * The first postcondition of ChangeSet.withdrawApproval that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
 export function checkWithdrawApprovalChangeSetEnsures(changeSet: EvaluatedChangeSet, params: WithdrawApprovalChangeSetParams, value: SuccessOf<WithdrawApprovalChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:withdrawApproval.changes.approvals' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.id' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.proposer' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.governanceRevision' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.obligations' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.blockers' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.targets' | 'ChangeManagement.ChangeSet:withdrawApproval->Evaluated.unchanged.evidence'> | undefined {
     if ('Evaluated' in value && value.Evaluated !== undefined && changeSet.state === 'Evaluated') {
@@ -860,7 +902,7 @@ export function checkWithdrawApprovalChangeSetEnsures(changeSet: EvaluatedChange
 /**
  * Build the ChangeSet.withdrawApproval command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
 export function decideWithdrawApprovalChangeSet(decision: WithdrawApprovalChangeSetDecision): WithdrawApprovalChangeSetCommand {
     const targets = { 'Evaluated': 'Evaluated' } as const;
@@ -887,7 +929,7 @@ export function decideWithdrawApprovalChangeSet(decision: WithdrawApprovalChange
 
 /**
  * The parameters of ChangeSet.recordEvidence, by name.
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
 export interface RecordEvidenceChangeSetParams {
     /** 検証証跡 */
@@ -902,7 +944,7 @@ export interface RecordEvidenceChangeSetParams {
  * @requires sameEvaluation (同じ評価への証跡) else FingerprintMismatch: submitted.fingerprint == fingerprint
  * @changes evidence
  * @emits EvidenceRecorded — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
 export type RecordEvidenceChangeSetCommand = (
     changeSet: EvaluatedChangeSet,
@@ -921,7 +963,7 @@ export type RecordEvidenceChangeSetCommand = (
  * @requires sameEvaluation (同じ評価への証跡) else FingerprintMismatch: submitted.fingerprint == fingerprint
  * @changes evidence
  * Evaluated -> Evaluated — set: evidence; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, blockers, targets, approvals
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
 export type RecordEvidenceChangeSetDecision = {
     /** @emits EvidenceRecorded — exactly once when the command succeeds */
@@ -935,7 +977,7 @@ export type RecordEvidenceChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.recordEvidence that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
 export function checkRecordEvidenceChangeSetRequires(changeSet: EvaluatedChangeSet, params: RecordEvidenceChangeSetParams): 'notProposer' | 'sameEvaluation' | undefined {
     if (!(!(params.submitted.verifier === changeSet.proposer))) return 'notProposer';
@@ -946,7 +988,7 @@ export function checkRecordEvidenceChangeSetRequires(changeSet: EvaluatedChangeS
 /**
  * The first postcondition of ChangeSet.recordEvidence that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
 export function checkRecordEvidenceChangeSetEnsures(changeSet: EvaluatedChangeSet, params: RecordEvidenceChangeSetParams, value: SuccessOf<RecordEvidenceChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:recordEvidence.changes.evidence' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.id' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.proposer' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.governanceRevision' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.obligations' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.blockers' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.targets' | 'ChangeManagement.ChangeSet:recordEvidence->Evaluated.unchanged.approvals'> | undefined {
     if ('Evaluated' in value && value.Evaluated !== undefined && changeSet.state === 'Evaluated') {
@@ -966,7 +1008,7 @@ export function checkRecordEvidenceChangeSetEnsures(changeSet: EvaluatedChangeSe
 /**
  * Build the ChangeSet.recordEvidence command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
 export function decideRecordEvidenceChangeSet(decision: RecordEvidenceChangeSetDecision): RecordEvidenceChangeSetCommand {
     const targets = { 'Evaluated': 'Evaluated' } as const;
@@ -995,7 +1037,7 @@ export function decideRecordEvidenceChangeSet(decision: RecordEvidenceChangeSetD
 
 /**
  * The parameters of ChangeSet.authorize, by name.
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
 export interface AuthorizeChangeSetParams {
     readonly currentGovernanceRevision: number;
@@ -1012,7 +1054,7 @@ export interface AuthorizeChangeSetParams {
  * @requires obligationsMet (全義務が充足) else ObligationsUnmet: allSatisfied(obligations, approvals, evidence, proposer, fingerprint)
  * @changes none — the command changes no common field
  * @emits ChangeSetAuthorized — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
 export type AuthorizeChangeSetCommand = (
     changeSet: EvaluatedChangeSet,
@@ -1032,7 +1074,7 @@ export type AuthorizeChangeSetCommand = (
  * @requires obligationsMet (全義務が充足) else ObligationsUnmet: allSatisfied(obligations, approvals, evidence, proposer, fingerprint)
  * @changes none — the command changes no common field
  * Evaluated -> Authorized — set: nothing; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, targets, approvals, evidence; dropped: blockers
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
 export type AuthorizeChangeSetDecision = {
     /** @emits ChangeSetAuthorized — exactly once when the command succeeds */
@@ -1046,7 +1088,7 @@ export type AuthorizeChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.authorize that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
 export function checkAuthorizeChangeSetRequires(changeSet: EvaluatedChangeSet, params: AuthorizeChangeSetParams): 'current' | 'noBlockers' | 'obligationsMet' | undefined {
     if (!((changeSet.governanceRevision === params.currentGovernanceRevision) && (changeSet.fingerprint === params.currentFingerprint))) return 'current';
@@ -1058,7 +1100,7 @@ export function checkAuthorizeChangeSetRequires(changeSet: EvaluatedChangeSet, p
 /**
  * The first postcondition of ChangeSet.authorize that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
 export function checkAuthorizeChangeSetEnsures(changeSet: EvaluatedChangeSet, _params: AuthorizeChangeSetParams, value: SuccessOf<AuthorizeChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.id' | 'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.proposer' | 'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.governanceRevision' | 'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.obligations' | 'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.targets' | 'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.approvals' | 'ChangeManagement.ChangeSet:authorize->Authorized.unchanged.evidence'> | undefined {
     if ('Authorized' in value && value.Authorized !== undefined && changeSet.state === 'Evaluated') {
@@ -1077,7 +1119,7 @@ export function checkAuthorizeChangeSetEnsures(changeSet: EvaluatedChangeSet, _p
 /**
  * Build the ChangeSet.authorize command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
 export function decideAuthorizeChangeSet(decision: AuthorizeChangeSetDecision): AuthorizeChangeSetCommand {
     const targets = { 'Authorized': 'Authorized' } as const;
@@ -1108,7 +1150,7 @@ export function decideAuthorizeChangeSet(decision: AuthorizeChangeSetDecision): 
 
 /**
  * The parameters of ChangeSet.commit, by name.
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
 export interface CommitChangeSetParams {
     readonly currentGovernanceRevision: number;
@@ -1122,7 +1164,7 @@ export interface CommitChangeSetParams {
  * @requires current (Governance Revision が評価時のまま) else StaleEvaluation: governanceRevision == currentGovernanceRevision
  * @changes none — the command changes no common field
  * @emits ChangeSetCommitted — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
 export type CommitChangeSetCommand = (
     changeSet: AuthorizedChangeSet,
@@ -1141,7 +1183,7 @@ export type CommitChangeSetCommand = (
  * @requires current (Governance Revision が評価時のまま) else StaleEvaluation: governanceRevision == currentGovernanceRevision
  * @changes none — the command changes no common field
  * Authorized -> Committed — set: nothing; carried over: id, proposer, contentDigest, fingerprint; dropped: governanceRevision, obligations, targets, approvals, evidence
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
 export type CommitChangeSetDecision = {
     /** @emits ChangeSetCommitted — exactly once when the command succeeds */
@@ -1155,7 +1197,7 @@ export type CommitChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.commit that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
 export function checkCommitChangeSetRequires(changeSet: AuthorizedChangeSet, params: CommitChangeSetParams): 'internalOnly' | 'current' | undefined {
     if (!(changeSet.targets.length === 0)) return 'internalOnly';
@@ -1166,7 +1208,7 @@ export function checkCommitChangeSetRequires(changeSet: AuthorizedChangeSet, par
 /**
  * The first postcondition of ChangeSet.commit that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
 export function checkCommitChangeSetEnsures(changeSet: AuthorizedChangeSet, _params: CommitChangeSetParams, value: SuccessOf<CommitChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:commit->Committed.unchanged.id' | 'ChangeManagement.ChangeSet:commit->Committed.unchanged.proposer' | 'ChangeManagement.ChangeSet:commit->Committed.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:commit->Committed.unchanged.fingerprint'> | undefined {
     if ('Committed' in value && value.Committed !== undefined && changeSet.state === 'Authorized') {
@@ -1180,7 +1222,7 @@ export function checkCommitChangeSetEnsures(changeSet: AuthorizedChangeSet, _par
 /**
  * Build the ChangeSet.commit command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
 export function decideCommitChangeSet(decision: CommitChangeSetDecision): CommitChangeSetCommand {
     const targets = { 'Committed': 'Committed' } as const;
@@ -1213,7 +1255,7 @@ export function decideCommitChangeSet(decision: CommitChangeSetDecision): Commit
  * @requires hasTargets (外部反映先がある) else NothingToPublish: targets.length > 0
  * @changes none — the command changes no common field
  * @emits PublicationStarted — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:148
+ * @see models/change-management/change-set.dt:165
  */
 export type BeginPublicationChangeSetCommand = (
     changeSet: AuthorizedChangeSet,
@@ -1230,7 +1272,7 @@ export type BeginPublicationChangeSetCommand = (
  * @requires hasTargets (外部反映先がある) else NothingToPublish: targets.length > 0
  * @changes none — the command changes no common field
  * Authorized -> Publishing — set: nothing; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, targets, approvals, evidence
- * @see models/change-management/change-set.dt:148
+ * @see models/change-management/change-set.dt:165
  */
 export type BeginPublicationChangeSetDecision = {
     /** @emits PublicationStarted — exactly once when the command succeeds */
@@ -1244,7 +1286,7 @@ export type BeginPublicationChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.beginPublication that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:148
+ * @see models/change-management/change-set.dt:165
  */
 export function checkBeginPublicationChangeSetRequires(changeSet: AuthorizedChangeSet): 'hasTargets' | undefined {
     if (!(changeSet.targets.length > 0)) return 'hasTargets';
@@ -1254,7 +1296,7 @@ export function checkBeginPublicationChangeSetRequires(changeSet: AuthorizedChan
 /**
  * The first postcondition of ChangeSet.beginPublication that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:148
+ * @see models/change-management/change-set.dt:165
  */
 export function checkBeginPublicationChangeSetEnsures(changeSet: AuthorizedChangeSet, value: SuccessOf<BeginPublicationChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.id' | 'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.proposer' | 'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.governanceRevision' | 'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.obligations' | 'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.targets' | 'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.approvals' | 'ChangeManagement.ChangeSet:beginPublication->Publishing.unchanged.evidence'> | undefined {
     if ('Publishing' in value && value.Publishing !== undefined && changeSet.state === 'Authorized') {
@@ -1273,7 +1315,7 @@ export function checkBeginPublicationChangeSetEnsures(changeSet: AuthorizedChang
 /**
  * Build the ChangeSet.beginPublication command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:148
+ * @see models/change-management/change-set.dt:165
  */
 export function decideBeginPublicationChangeSet(decision: BeginPublicationChangeSetDecision): BeginPublicationChangeSetCommand {
     const targets = { 'Publishing': 'Publishing' } as const;
@@ -1300,7 +1342,7 @@ export function decideBeginPublicationChangeSet(decision: BeginPublicationChange
 
 /**
  * The parameters of ChangeSet.confirmPublication, by name.
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
 export interface ConfirmPublicationChangeSetParams {
     /** 観測 */
@@ -1312,11 +1354,13 @@ export interface ConfirmPublicationChangeSetParams {
  * ChangeSet.confirmPublication (Publishing | PublicationIncomplete -> Committed)
  * 反映を確認する
  * 全反映先が期待 Revision で観測され、Governance 側も評価時の Revision のままなら確定する。
+ * 基準が動いた後のマージで反映された反映先があれば、ここでは確定せず統合検証を待つ（awaitIntegration）。
  * @requires allObserved (全反映先が期待 Revision) else PublicationMismatch: allPublished(targets, observations)
+ * @requires noUnverifiedIntegration (検証していない統合 Revision がない) else IntegrationUnverified: integrated(obligations, observations, [], proposer)
  * @requires current (Governance Revision が評価時のまま) else StaleEvaluation: governanceRevision == currentGovernanceRevision
  * @changes none — the command changes no common field
  * @emits ChangeSetCommitted — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
 export type ConfirmPublicationChangeSetCommand = (
     changeSet: PublishingChangeSet | PublicationIncompleteChangeSet,
@@ -1326,17 +1370,18 @@ export type ConfirmPublicationChangeSetCommand = (
         readonly aggregate: CommittedChangeSet;
         readonly events: { readonly 'ChangeManagement.ChangeSetCommitted': ChangeSetCommitted };
     };
-}, PublicationMismatch | StaleEvaluation>;
+}, PublicationMismatch | IntegrationUnverified | StaleEvaluation>;
 
 /**
  * ChangeSet.confirmPublication, decided per source state.
  * Each outcome gives the fields of `set`; the generated bound constructor supplies the aggregate shape, targets, availability, and contract checks.
  * @requires allObserved (全反映先が期待 Revision) else PublicationMismatch: allPublished(targets, observations)
+ * @requires noUnverifiedIntegration (検証していない統合 Revision がない) else IntegrationUnverified: integrated(obligations, observations, [], proposer)
  * @requires current (Governance Revision が評価時のまま) else StaleEvaluation: governanceRevision == currentGovernanceRevision
  * @changes none — the command changes no common field
  * Publishing -> Committed — set: nothing; carried over: id, proposer, contentDigest, fingerprint; dropped: governanceRevision, obligations, targets, approvals, evidence
  * PublicationIncomplete -> Committed — set: nothing; carried over: id, proposer, contentDigest, fingerprint; dropped: governanceRevision, obligations, targets, approvals, evidence, observations
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
 export type ConfirmPublicationChangeSetDecision = {
     /** @emits ChangeSetCommitted — exactly once when the command succeeds */
@@ -1345,22 +1390,23 @@ export type ConfirmPublicationChangeSetDecision = {
             readonly set: NoChanges;
             readonly events: { readonly 'ChangeManagement.ChangeSetCommitted': ChangeSetCommitted };
         };
-    }, PublicationMismatch | StaleEvaluation>;
+    }, PublicationMismatch | IntegrationUnverified | StaleEvaluation>;
     /** @emits ChangeSetCommitted — exactly once when the command succeeds */
     readonly PublicationIncomplete: (changeSet: PublicationIncompleteChangeSet, params: ConfirmPublicationChangeSetParams) => Result<{
         readonly Committed: {
             readonly set: NoChanges;
             readonly events: { readonly 'ChangeManagement.ChangeSetCommitted': ChangeSetCommitted };
         };
-    }, PublicationMismatch | StaleEvaluation>;
+    }, PublicationMismatch | IntegrationUnverified | StaleEvaluation>;
 };
 
 /**
  * The first requirement of ChangeSet.confirmPublication that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
-export function checkConfirmPublicationChangeSetRequires(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet, params: ConfirmPublicationChangeSetParams): 'allObserved' | 'current' | undefined {
+export function checkConfirmPublicationChangeSetRequires(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet, params: ConfirmPublicationChangeSetParams): 'allObserved' | 'noUnverifiedIntegration' | 'current' | undefined {
     if (!(allPublished(changeSet.targets, params.observations))) return 'allObserved';
+    if (!(integrated(changeSet.obligations, params.observations, [], changeSet.proposer))) return 'noUnverifiedIntegration';
     if (!(changeSet.governanceRevision === params.currentGovernanceRevision)) return 'current';
     return undefined;
 }
@@ -1368,7 +1414,7 @@ export function checkConfirmPublicationChangeSetRequires(changeSet: PublishingCh
 /**
  * The first postcondition of ChangeSet.confirmPublication that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
 export function checkConfirmPublicationChangeSetEnsures(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet, _params: ConfirmPublicationChangeSetParams, value: SuccessOf<ConfirmPublicationChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:confirmPublication->Committed.unchanged.id' | 'ChangeManagement.ChangeSet:confirmPublication->Committed.unchanged.proposer' | 'ChangeManagement.ChangeSet:confirmPublication->Committed.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:confirmPublication->Committed.unchanged.fingerprint'> | undefined {
     if ('Committed' in value && value.Committed !== undefined && changeSet.state === 'Publishing') {
@@ -1388,7 +1434,7 @@ export function checkConfirmPublicationChangeSetEnsures(changeSet: PublishingCha
 /**
  * Build the ChangeSet.confirmPublication command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
 export function decideConfirmPublicationChangeSet(decision: ConfirmPublicationChangeSetDecision): ConfirmPublicationChangeSetCommand {
     const targets = { 'Committed': 'Committed' } as const;
@@ -1397,6 +1443,8 @@ export function decideConfirmPublicationChangeSet(decision: ConfirmPublicationCh
             switch (failure) {
                 case 'allObserved':
                     return err({ type: 'ChangeManagement.PublicationMismatch' } satisfies PublicationMismatch);
+                case 'noUnverifiedIntegration':
+                    return err({ type: 'ChangeManagement.IntegrationUnverified' } satisfies IntegrationUnverified);
                 case 'current':
                     return err({ type: 'ChangeManagement.StaleEvaluation' } satisfies StaleEvaluation);
             }
@@ -1416,8 +1464,347 @@ export function decideConfirmPublicationChangeSet(decision: ConfirmPublicationCh
 
 
 /**
+ * The parameters of ChangeSet.awaitIntegration, by name.
+ * @see models/change-management/change-set.dt:183
+ */
+export interface AwaitIntegrationChangeSetParams {
+    /** 観測 */
+    readonly observations: readonly Observation[];
+}
+
+/**
+ * ChangeSet.awaitIntegration (Publishing | PublicationIncomplete -> Integrating)
+ * 統合検証を待つ
+ * @requires allObserved (全反映先が期待 Revision) else PublicationMismatch: allPublished(targets, observations)
+ * @requires needsIntegration (検証が要る統合 Revision がある) else NoIntegrationNeeded: !integrated(obligations, observations, [], proposer)
+ * @changes observations, integrationEvidence
+ * @emits IntegrationAwaited — exactly once when the command succeeds
+ * @see models/change-management/change-set.dt:183
+ */
+export type AwaitIntegrationChangeSetCommand = (
+    changeSet: PublishingChangeSet | PublicationIncompleteChangeSet,
+    params: AwaitIntegrationChangeSetParams,
+) => Result<{
+    readonly Integrating: {
+        readonly aggregate: IntegratingChangeSet;
+        readonly events: { readonly 'ChangeManagement.IntegrationAwaited': IntegrationAwaited };
+    };
+}, PublicationMismatch | NoIntegrationNeeded>;
+
+/**
+ * ChangeSet.awaitIntegration, decided per source state.
+ * Each outcome gives the fields of `set`; the generated bound constructor supplies the aggregate shape, targets, availability, and contract checks.
+ * @requires allObserved (全反映先が期待 Revision) else PublicationMismatch: allPublished(targets, observations)
+ * @requires needsIntegration (検証が要る統合 Revision がある) else NoIntegrationNeeded: !integrated(obligations, observations, [], proposer)
+ * @changes observations, integrationEvidence
+ * Publishing -> Integrating — set: observations, integrationEvidence; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, targets, approvals, evidence
+ * PublicationIncomplete -> Integrating — set: observations, integrationEvidence; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, targets, approvals, evidence
+ * @see models/change-management/change-set.dt:183
+ */
+export type AwaitIntegrationChangeSetDecision = {
+    /** @emits IntegrationAwaited — exactly once when the command succeeds */
+    readonly Publishing: (changeSet: PublishingChangeSet, params: AwaitIntegrationChangeSetParams) => Result<{
+        readonly Integrating: {
+            readonly set: { readonly observations: readonly Observation[]; readonly integrationEvidence: readonly IntegrationEvidence[] };
+            readonly events: { readonly 'ChangeManagement.IntegrationAwaited': IntegrationAwaited };
+        };
+    }, PublicationMismatch | NoIntegrationNeeded>;
+    /** @emits IntegrationAwaited — exactly once when the command succeeds */
+    readonly PublicationIncomplete: (changeSet: PublicationIncompleteChangeSet, params: AwaitIntegrationChangeSetParams) => Result<{
+        readonly Integrating: {
+            readonly set: { readonly observations: readonly Observation[]; readonly integrationEvidence: readonly IntegrationEvidence[] };
+            readonly events: { readonly 'ChangeManagement.IntegrationAwaited': IntegrationAwaited };
+        };
+    }, PublicationMismatch | NoIntegrationNeeded>;
+};
+
+/**
+ * The first requirement of ChangeSet.awaitIntegration that does not hold, in declaration order; `undefined` when all hold.
+ * @see models/change-management/change-set.dt:183
+ */
+export function checkAwaitIntegrationChangeSetRequires(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet, params: AwaitIntegrationChangeSetParams): 'allObserved' | 'needsIntegration' | undefined {
+    if (!(allPublished(changeSet.targets, params.observations))) return 'allObserved';
+    if (!(!(integrated(changeSet.obligations, params.observations, [], changeSet.proposer)))) return 'needsIntegration';
+    return undefined;
+}
+
+/**
+ * The first postcondition of ChangeSet.awaitIntegration that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
+ * The generated bound command constructor runs this check automatically after the handler and choice check.
+ * @see models/change-management/change-set.dt:183
+ */
+export function checkAwaitIntegrationChangeSetEnsures(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet, params: AwaitIntegrationChangeSetParams, value: SuccessOf<AwaitIntegrationChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:awaitIntegration.changes.observations' | 'ChangeManagement.ChangeSet:awaitIntegration.changes.integrationEvidence' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.id' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.proposer' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.governanceRevision' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.obligations' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.targets' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.approvals' | 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.evidence'> | undefined {
+    if ('Integrating' in value && value.Integrating !== undefined && changeSet.state === 'Publishing') {
+        if (!sameList(value.Integrating.aggregate.observations, params.observations, equalObservation)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration.changes.observations', outcome: 'Integrating', kind: 'changes', field: 'observations', source: 'observations = observations' };
+        if (!sameList(value.Integrating.aggregate.integrationEvidence, [], equalIntegrationEvidence)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration.changes.integrationEvidence', outcome: 'Integrating', kind: 'changes', field: 'integrationEvidence', source: 'integrationEvidence = []' };
+        if (value.Integrating.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.id', outcome: 'Integrating', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
+        if (value.Integrating.aggregate.proposer !== changeSet.proposer) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.proposer', outcome: 'Integrating', kind: 'unchanged', field: 'proposer', source: 'after.proposer == before.proposer' };
+        if (value.Integrating.aggregate.contentDigest !== changeSet.contentDigest) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.contentDigest', outcome: 'Integrating', kind: 'unchanged', field: 'contentDigest', source: 'after.contentDigest == before.contentDigest' };
+        if (value.Integrating.aggregate.fingerprint !== changeSet.fingerprint) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.fingerprint', outcome: 'Integrating', kind: 'unchanged', field: 'fingerprint', source: 'after.fingerprint == before.fingerprint' };
+        if (value.Integrating.aggregate.governanceRevision !== changeSet.governanceRevision) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.governanceRevision', outcome: 'Integrating', kind: 'unchanged', field: 'governanceRevision', source: 'after.governanceRevision == before.governanceRevision' };
+        if (value.Integrating.aggregate.obligations !== changeSet.obligations && !sameList(value.Integrating.aggregate.obligations, changeSet.obligations, equalObligation)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.obligations', outcome: 'Integrating', kind: 'unchanged', field: 'obligations', source: 'after.obligations == before.obligations' };
+        if (value.Integrating.aggregate.targets !== changeSet.targets && !sameList(value.Integrating.aggregate.targets, changeSet.targets, equalPublicationTarget)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.targets', outcome: 'Integrating', kind: 'unchanged', field: 'targets', source: 'after.targets == before.targets' };
+        if (value.Integrating.aggregate.approvals !== changeSet.approvals && !sameList(value.Integrating.aggregate.approvals, changeSet.approvals, equalApproval)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.approvals', outcome: 'Integrating', kind: 'unchanged', field: 'approvals', source: 'after.approvals == before.approvals' };
+        if (value.Integrating.aggregate.evidence !== changeSet.evidence && !sameList(value.Integrating.aggregate.evidence, changeSet.evidence, equalEvidence)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.evidence', outcome: 'Integrating', kind: 'unchanged', field: 'evidence', source: 'after.evidence == before.evidence' };
+    }
+    if ('Integrating' in value && value.Integrating !== undefined && changeSet.state === 'PublicationIncomplete') {
+        if (!sameList(value.Integrating.aggregate.observations, params.observations, equalObservation)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration.changes.observations', outcome: 'Integrating', kind: 'changes', field: 'observations', source: 'observations = observations' };
+        if (!sameList(value.Integrating.aggregate.integrationEvidence, [], equalIntegrationEvidence)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration.changes.integrationEvidence', outcome: 'Integrating', kind: 'changes', field: 'integrationEvidence', source: 'integrationEvidence = []' };
+        if (value.Integrating.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.id', outcome: 'Integrating', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
+        if (value.Integrating.aggregate.proposer !== changeSet.proposer) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.proposer', outcome: 'Integrating', kind: 'unchanged', field: 'proposer', source: 'after.proposer == before.proposer' };
+        if (value.Integrating.aggregate.contentDigest !== changeSet.contentDigest) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.contentDigest', outcome: 'Integrating', kind: 'unchanged', field: 'contentDigest', source: 'after.contentDigest == before.contentDigest' };
+        if (value.Integrating.aggregate.fingerprint !== changeSet.fingerprint) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.fingerprint', outcome: 'Integrating', kind: 'unchanged', field: 'fingerprint', source: 'after.fingerprint == before.fingerprint' };
+        if (value.Integrating.aggregate.governanceRevision !== changeSet.governanceRevision) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.governanceRevision', outcome: 'Integrating', kind: 'unchanged', field: 'governanceRevision', source: 'after.governanceRevision == before.governanceRevision' };
+        if (value.Integrating.aggregate.obligations !== changeSet.obligations && !sameList(value.Integrating.aggregate.obligations, changeSet.obligations, equalObligation)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.obligations', outcome: 'Integrating', kind: 'unchanged', field: 'obligations', source: 'after.obligations == before.obligations' };
+        if (value.Integrating.aggregate.targets !== changeSet.targets && !sameList(value.Integrating.aggregate.targets, changeSet.targets, equalPublicationTarget)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.targets', outcome: 'Integrating', kind: 'unchanged', field: 'targets', source: 'after.targets == before.targets' };
+        if (value.Integrating.aggregate.approvals !== changeSet.approvals && !sameList(value.Integrating.aggregate.approvals, changeSet.approvals, equalApproval)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.approvals', outcome: 'Integrating', kind: 'unchanged', field: 'approvals', source: 'after.approvals == before.approvals' };
+        if (value.Integrating.aggregate.evidence !== changeSet.evidence && !sameList(value.Integrating.aggregate.evidence, changeSet.evidence, equalEvidence)) return { id: 'ChangeManagement.ChangeSet:awaitIntegration->Integrating.unchanged.evidence', outcome: 'Integrating', kind: 'unchanged', field: 'evidence', source: 'after.evidence == before.evidence' };
+    }
+    return undefined;
+}
+/**
+ * Build the ChangeSet.awaitIntegration command with its generated checks bound.
+ * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
+ * @see models/change-management/change-set.dt:183
+ */
+export function decideAwaitIntegrationChangeSet(decision: AwaitIntegrationChangeSetDecision): AwaitIntegrationChangeSetCommand {
+    const targets = { 'Integrating': 'Integrating' } as const;
+    const requirements = bindDecision<AwaitIntegrationChangeSetCommand, NonNullable<ReturnType<typeof checkAwaitIntegrationChangeSetRequires>>>(checkAwaitIntegrationChangeSetRequires,
+        (failure, _changeSet, _params) => {
+            switch (failure) {
+                case 'allObserved':
+                    return err({ type: 'ChangeManagement.PublicationMismatch' } satisfies PublicationMismatch);
+                case 'needsIntegration':
+                    return err({ type: 'ChangeManagement.NoIntegrationNeeded' } satisfies NoIntegrationNeeded);
+            }
+            throw new Error('Unreachable requirement failure');
+        },
+    );
+    return decide<AwaitIntegrationChangeSetDecision, AwaitIntegrationChangeSetCommand>(
+        ChangeSetShape,
+        decision,
+        targets,
+        {
+            ensures: checkAwaitIntegrationChangeSetEnsures,
+            ...requirements,
+        },
+    );
+}
+
+
+/**
+ * The parameters of ChangeSet.recordIntegrationEvidence, by name.
+ * @see models/change-management/change-set.dt:193
+ */
+export interface RecordIntegrationEvidenceChangeSetParams {
+    /** 統合検証証跡 */
+    readonly submitted: IntegrationEvidence;
+}
+
+/**
+ * ChangeSet.recordIntegrationEvidence (Integrating -> Integrating)
+ * 統合検証証跡を記録する
+ * 同じ統合 Revision・同じ検証項目の証跡は最新の 1 件だけを残す。
+ * @requires notProposer (提案者は証跡を発行できない) else SelfVerification: submitted.verifier != proposer
+ * @requires forCombined (観測した統合 Revision への証跡) else NotCombinedRevision: observations.some(o => o.combined != null && o.combined == submitted.revision)
+ * @changes integrationEvidence
+ * @emits IntegrationEvidenceRecorded — exactly once when the command succeeds
+ * @see models/change-management/change-set.dt:193
+ */
+export type RecordIntegrationEvidenceChangeSetCommand = (
+    changeSet: IntegratingChangeSet,
+    params: RecordIntegrationEvidenceChangeSetParams,
+) => Result<{
+    readonly Integrating: {
+        readonly aggregate: IntegratingChangeSet;
+        readonly events: { readonly 'ChangeManagement.IntegrationEvidenceRecorded': IntegrationEvidenceRecorded };
+    };
+}, SelfVerification | NotCombinedRevision>;
+
+/**
+ * ChangeSet.recordIntegrationEvidence, decided per source state.
+ * Each outcome gives the fields of `set`; the generated bound constructor supplies the aggregate shape, targets, availability, and contract checks.
+ * @requires notProposer (提案者は証跡を発行できない) else SelfVerification: submitted.verifier != proposer
+ * @requires forCombined (観測した統合 Revision への証跡) else NotCombinedRevision: observations.some(o => o.combined != null && o.combined == submitted.revision)
+ * @changes integrationEvidence
+ * Integrating -> Integrating — set: integrationEvidence; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, targets, approvals, evidence, observations
+ * @see models/change-management/change-set.dt:193
+ */
+export type RecordIntegrationEvidenceChangeSetDecision = {
+    /** @emits IntegrationEvidenceRecorded — exactly once when the command succeeds */
+    readonly Integrating: (changeSet: IntegratingChangeSet, params: RecordIntegrationEvidenceChangeSetParams) => Result<{
+        readonly Integrating: {
+            readonly set: { readonly integrationEvidence: readonly IntegrationEvidence[] };
+            readonly events: { readonly 'ChangeManagement.IntegrationEvidenceRecorded': IntegrationEvidenceRecorded };
+        };
+    }, SelfVerification | NotCombinedRevision>;
+};
+
+/**
+ * The first requirement of ChangeSet.recordIntegrationEvidence that does not hold, in declaration order; `undefined` when all hold.
+ * @see models/change-management/change-set.dt:193
+ */
+export function checkRecordIntegrationEvidenceChangeSetRequires(changeSet: IntegratingChangeSet, params: RecordIntegrationEvidenceChangeSetParams): 'notProposer' | 'forCombined' | undefined {
+    if (!(!(params.submitted.verifier === changeSet.proposer))) return 'notProposer';
+    if (!(changeSet.observations.some((o) => (o.combined !== undefined) && (o.combined === params.submitted.revision)))) return 'forCombined';
+    return undefined;
+}
+
+/**
+ * The first postcondition of ChangeSet.recordIntegrationEvidence that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
+ * The generated bound command constructor runs this check automatically after the handler and choice check.
+ * @see models/change-management/change-set.dt:193
+ */
+export function checkRecordIntegrationEvidenceChangeSetEnsures(changeSet: IntegratingChangeSet, params: RecordIntegrationEvidenceChangeSetParams, value: SuccessOf<RecordIntegrationEvidenceChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:recordIntegrationEvidence.changes.integrationEvidence' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.id' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.proposer' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.governanceRevision' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.obligations' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.targets' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.approvals' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.evidence' | 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.observations'> | undefined {
+    if ('Integrating' in value && value.Integrating !== undefined && changeSet.state === 'Integrating') {
+        if (!sameList(value.Integrating.aggregate.integrationEvidence, [...changeSet.integrationEvidence.filter((e) => (!(e.check === params.submitted.check) || !(e.revision === params.submitted.revision))), params.submitted], equalIntegrationEvidence)) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence.changes.integrationEvidence', outcome: 'Integrating', kind: 'changes', field: 'integrationEvidence', source: 'integrationEvidence = [... before.integrationEvidence.filter(e => e.check != submitted.check || e.revision != submitted.revision), submitted]' };
+        if (value.Integrating.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.id', outcome: 'Integrating', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
+        if (value.Integrating.aggregate.proposer !== changeSet.proposer) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.proposer', outcome: 'Integrating', kind: 'unchanged', field: 'proposer', source: 'after.proposer == before.proposer' };
+        if (value.Integrating.aggregate.contentDigest !== changeSet.contentDigest) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.contentDigest', outcome: 'Integrating', kind: 'unchanged', field: 'contentDigest', source: 'after.contentDigest == before.contentDigest' };
+        if (value.Integrating.aggregate.fingerprint !== changeSet.fingerprint) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.fingerprint', outcome: 'Integrating', kind: 'unchanged', field: 'fingerprint', source: 'after.fingerprint == before.fingerprint' };
+        if (value.Integrating.aggregate.governanceRevision !== changeSet.governanceRevision) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.governanceRevision', outcome: 'Integrating', kind: 'unchanged', field: 'governanceRevision', source: 'after.governanceRevision == before.governanceRevision' };
+        if (value.Integrating.aggregate.obligations !== changeSet.obligations && !sameList(value.Integrating.aggregate.obligations, changeSet.obligations, equalObligation)) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.obligations', outcome: 'Integrating', kind: 'unchanged', field: 'obligations', source: 'after.obligations == before.obligations' };
+        if (value.Integrating.aggregate.targets !== changeSet.targets && !sameList(value.Integrating.aggregate.targets, changeSet.targets, equalPublicationTarget)) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.targets', outcome: 'Integrating', kind: 'unchanged', field: 'targets', source: 'after.targets == before.targets' };
+        if (value.Integrating.aggregate.approvals !== changeSet.approvals && !sameList(value.Integrating.aggregate.approvals, changeSet.approvals, equalApproval)) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.approvals', outcome: 'Integrating', kind: 'unchanged', field: 'approvals', source: 'after.approvals == before.approvals' };
+        if (value.Integrating.aggregate.evidence !== changeSet.evidence && !sameList(value.Integrating.aggregate.evidence, changeSet.evidence, equalEvidence)) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.evidence', outcome: 'Integrating', kind: 'unchanged', field: 'evidence', source: 'after.evidence == before.evidence' };
+        if (value.Integrating.aggregate.observations !== changeSet.observations && !sameList(value.Integrating.aggregate.observations, changeSet.observations, equalObservation)) return { id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence->Integrating.unchanged.observations', outcome: 'Integrating', kind: 'unchanged', field: 'observations', source: 'after.observations == before.observations' };
+    }
+    return undefined;
+}
+/**
+ * Build the ChangeSet.recordIntegrationEvidence command with its generated checks bound.
+ * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
+ * @see models/change-management/change-set.dt:193
+ */
+export function decideRecordIntegrationEvidenceChangeSet(decision: RecordIntegrationEvidenceChangeSetDecision): RecordIntegrationEvidenceChangeSetCommand {
+    const targets = { 'Integrating': 'Integrating' } as const;
+    const requirements = bindDecision<RecordIntegrationEvidenceChangeSetCommand, NonNullable<ReturnType<typeof checkRecordIntegrationEvidenceChangeSetRequires>>>(checkRecordIntegrationEvidenceChangeSetRequires,
+        (failure, _changeSet, _params) => {
+            switch (failure) {
+                case 'notProposer':
+                    return err({ type: 'ChangeManagement.SelfVerification' } satisfies SelfVerification);
+                case 'forCombined':
+                    return err({ type: 'ChangeManagement.NotCombinedRevision' } satisfies NotCombinedRevision);
+            }
+            throw new Error('Unreachable requirement failure');
+        },
+    );
+    return decide<RecordIntegrationEvidenceChangeSetDecision, RecordIntegrationEvidenceChangeSetCommand>(
+        ChangeSetShape,
+        decision,
+        targets,
+        {
+            ensures: checkRecordIntegrationEvidenceChangeSetEnsures,
+            ...requirements,
+        },
+    );
+}
+
+
+/**
+ * The parameters of ChangeSet.confirmIntegration, by name.
+ * @see models/change-management/change-set.dt:203
+ */
+export interface ConfirmIntegrationChangeSetParams {
+    readonly currentGovernanceRevision: number;
+}
+
+/**
+ * ChangeSet.confirmIntegration (Integrating -> Committed)
+ * 統合を確認する
+ * 全統合 Revision で全検証義務が合格し、Governance 側も評価時の Revision のままなら確定する。
+ * @requires integrationVerified (全統合 Revision で検証義務が合格) else IntegrationUnverified: integrated(obligations, observations, integrationEvidence, proposer)
+ * @requires current (Governance Revision が評価時のまま) else StaleEvaluation: governanceRevision == currentGovernanceRevision
+ * @changes none — the command changes no common field
+ * @emits ChangeSetCommitted — exactly once when the command succeeds
+ * @see models/change-management/change-set.dt:203
+ */
+export type ConfirmIntegrationChangeSetCommand = (
+    changeSet: IntegratingChangeSet,
+    params: ConfirmIntegrationChangeSetParams,
+) => Result<{
+    readonly Committed: {
+        readonly aggregate: CommittedChangeSet;
+        readonly events: { readonly 'ChangeManagement.ChangeSetCommitted': ChangeSetCommitted };
+    };
+}, IntegrationUnverified | StaleEvaluation>;
+
+/**
+ * ChangeSet.confirmIntegration, decided per source state.
+ * Each outcome gives the fields of `set`; the generated bound constructor supplies the aggregate shape, targets, availability, and contract checks.
+ * @requires integrationVerified (全統合 Revision で検証義務が合格) else IntegrationUnverified: integrated(obligations, observations, integrationEvidence, proposer)
+ * @requires current (Governance Revision が評価時のまま) else StaleEvaluation: governanceRevision == currentGovernanceRevision
+ * @changes none — the command changes no common field
+ * Integrating -> Committed — set: nothing; carried over: id, proposer, contentDigest, fingerprint; dropped: governanceRevision, obligations, targets, approvals, evidence, observations, integrationEvidence
+ * @see models/change-management/change-set.dt:203
+ */
+export type ConfirmIntegrationChangeSetDecision = {
+    /** @emits ChangeSetCommitted — exactly once when the command succeeds */
+    readonly Integrating: (changeSet: IntegratingChangeSet, params: ConfirmIntegrationChangeSetParams) => Result<{
+        readonly Committed: {
+            readonly set: NoChanges;
+            readonly events: { readonly 'ChangeManagement.ChangeSetCommitted': ChangeSetCommitted };
+        };
+    }, IntegrationUnverified | StaleEvaluation>;
+};
+
+/**
+ * The first requirement of ChangeSet.confirmIntegration that does not hold, in declaration order; `undefined` when all hold.
+ * @see models/change-management/change-set.dt:203
+ */
+export function checkConfirmIntegrationChangeSetRequires(changeSet: IntegratingChangeSet, params: ConfirmIntegrationChangeSetParams): 'integrationVerified' | 'current' | undefined {
+    if (!(integrated(changeSet.obligations, changeSet.observations, changeSet.integrationEvidence, changeSet.proposer))) return 'integrationVerified';
+    if (!(changeSet.governanceRevision === params.currentGovernanceRevision)) return 'current';
+    return undefined;
+}
+
+/**
+ * The first postcondition of ChangeSet.confirmIntegration that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
+ * The generated bound command constructor runs this check automatically after the handler and choice check.
+ * @see models/change-management/change-set.dt:203
+ */
+export function checkConfirmIntegrationChangeSetEnsures(changeSet: IntegratingChangeSet, _params: ConfirmIntegrationChangeSetParams, value: SuccessOf<ConfirmIntegrationChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:confirmIntegration->Committed.unchanged.id' | 'ChangeManagement.ChangeSet:confirmIntegration->Committed.unchanged.proposer' | 'ChangeManagement.ChangeSet:confirmIntegration->Committed.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:confirmIntegration->Committed.unchanged.fingerprint'> | undefined {
+    if ('Committed' in value && value.Committed !== undefined && changeSet.state === 'Integrating') {
+        if (value.Committed.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:confirmIntegration->Committed.unchanged.id', outcome: 'Committed', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
+        if (value.Committed.aggregate.proposer !== changeSet.proposer) return { id: 'ChangeManagement.ChangeSet:confirmIntegration->Committed.unchanged.proposer', outcome: 'Committed', kind: 'unchanged', field: 'proposer', source: 'after.proposer == before.proposer' };
+        if (value.Committed.aggregate.contentDigest !== changeSet.contentDigest) return { id: 'ChangeManagement.ChangeSet:confirmIntegration->Committed.unchanged.contentDigest', outcome: 'Committed', kind: 'unchanged', field: 'contentDigest', source: 'after.contentDigest == before.contentDigest' };
+        if (value.Committed.aggregate.fingerprint !== changeSet.fingerprint) return { id: 'ChangeManagement.ChangeSet:confirmIntegration->Committed.unchanged.fingerprint', outcome: 'Committed', kind: 'unchanged', field: 'fingerprint', source: 'after.fingerprint == before.fingerprint' };
+    }
+    return undefined;
+}
+/**
+ * Build the ChangeSet.confirmIntegration command with its generated checks bound.
+ * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
+ * @see models/change-management/change-set.dt:203
+ */
+export function decideConfirmIntegrationChangeSet(decision: ConfirmIntegrationChangeSetDecision): ConfirmIntegrationChangeSetCommand {
+    const targets = { 'Committed': 'Committed' } as const;
+    const requirements = bindDecision<ConfirmIntegrationChangeSetCommand, NonNullable<ReturnType<typeof checkConfirmIntegrationChangeSetRequires>>>(checkConfirmIntegrationChangeSetRequires,
+        (failure, _changeSet, _params) => {
+            switch (failure) {
+                case 'integrationVerified':
+                    return err({ type: 'ChangeManagement.IntegrationUnverified' } satisfies IntegrationUnverified);
+                case 'current':
+                    return err({ type: 'ChangeManagement.StaleEvaluation' } satisfies StaleEvaluation);
+            }
+            throw new Error('Unreachable requirement failure');
+        },
+    );
+    return decide<ConfirmIntegrationChangeSetDecision, ConfirmIntegrationChangeSetCommand>(
+        ChangeSetShape,
+        decision,
+        targets,
+        {
+            ensures: checkConfirmIntegrationChangeSetEnsures,
+            ...requirements,
+        },
+    );
+}
+
+
+/**
  * The parameters of ChangeSet.reportIncomplete, by name.
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
 export interface ReportIncompleteChangeSetParams {
     /** 観測 */
@@ -1430,7 +1817,7 @@ export interface ReportIncompleteChangeSetParams {
  * @requires notAllObserved (揃っていない反映先がある) else PublicationComplete: !allPublished(targets, observations)
  * @changes observations
  * @emits PublicationIncompleteDetected — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
 export type ReportIncompleteChangeSetCommand = (
     changeSet: PublishingChangeSet | PublicationIncompleteChangeSet,
@@ -1449,7 +1836,7 @@ export type ReportIncompleteChangeSetCommand = (
  * @changes observations
  * Publishing -> PublicationIncomplete — set: observations; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, targets, approvals, evidence
  * PublicationIncomplete -> PublicationIncomplete — set: observations; carried over: id, proposer, contentDigest, fingerprint, governanceRevision, obligations, targets, approvals, evidence
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
 export type ReportIncompleteChangeSetDecision = {
     /** @emits PublicationIncompleteDetected — exactly once when the command succeeds */
@@ -1470,7 +1857,7 @@ export type ReportIncompleteChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.reportIncomplete that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
 export function checkReportIncompleteChangeSetRequires(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet, params: ReportIncompleteChangeSetParams): 'notAllObserved' | undefined {
     if (!(!(allPublished(changeSet.targets, params.observations)))) return 'notAllObserved';
@@ -1480,7 +1867,7 @@ export function checkReportIncompleteChangeSetRequires(changeSet: PublishingChan
 /**
  * The first postcondition of ChangeSet.reportIncomplete that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
 export function checkReportIncompleteChangeSetEnsures(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet, params: ReportIncompleteChangeSetParams, value: SuccessOf<ReportIncompleteChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:reportIncomplete.changes.observations' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.id' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.proposer' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.governanceRevision' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.obligations' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.targets' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.approvals' | 'ChangeManagement.ChangeSet:reportIncomplete->PublicationIncomplete.unchanged.evidence'> | undefined {
     if ('PublicationIncomplete' in value && value.PublicationIncomplete !== undefined && changeSet.state === 'Publishing') {
@@ -1512,7 +1899,7 @@ export function checkReportIncompleteChangeSetEnsures(changeSet: PublishingChang
 /**
  * Build the ChangeSet.reportIncomplete command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
 export function decideReportIncompleteChangeSet(decision: ReportIncompleteChangeSetDecision): ReportIncompleteChangeSetCommand {
     const targets = { 'PublicationIncomplete': 'PublicationIncomplete' } as const;
@@ -1539,22 +1926,22 @@ export function decideReportIncompleteChangeSet(decision: ReportIncompleteChange
 
 /**
  * The parameters of ChangeSet.requireRecovery, by name.
- * @see models/change-management/change-set.dt:171
+ * @see models/change-management/change-set.dt:222
  */
 export interface RequireRecoveryChangeSetParams {
     readonly reason: string;
 }
 
 /**
- * ChangeSet.requireRecovery (Publishing | PublicationIncomplete -> RecoveryRequired)
+ * ChangeSet.requireRecovery (Publishing | PublicationIncomplete | Integrating -> RecoveryRequired)
  * 回復を要求する
  * 外部反映は完了したが、Governance 側の確定が競合した。
  * @changes reason
  * @emits RecoveryRequested — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:171
+ * @see models/change-management/change-set.dt:222
  */
 export type RequireRecoveryChangeSetCommand = (
-    changeSet: PublishingChangeSet | PublicationIncompleteChangeSet,
+    changeSet: PublishingChangeSet | PublicationIncompleteChangeSet | IntegratingChangeSet,
     params: RequireRecoveryChangeSetParams,
 ) => Result<{
     readonly RecoveryRequired: {
@@ -1569,7 +1956,8 @@ export type RequireRecoveryChangeSetCommand = (
  * @changes reason
  * Publishing -> RecoveryRequired — set: reason; carried over: id, proposer, contentDigest, fingerprint, targets; dropped: governanceRevision, obligations, approvals, evidence
  * PublicationIncomplete -> RecoveryRequired — set: reason; carried over: id, proposer, contentDigest, fingerprint, targets; dropped: governanceRevision, obligations, approvals, evidence, observations
- * @see models/change-management/change-set.dt:171
+ * Integrating -> RecoveryRequired — set: reason; carried over: id, proposer, contentDigest, fingerprint, targets; dropped: governanceRevision, obligations, approvals, evidence, observations, integrationEvidence
+ * @see models/change-management/change-set.dt:222
  */
 export type RequireRecoveryChangeSetDecision = {
     /** @emits RecoveryRequested — exactly once when the command succeeds */
@@ -1586,14 +1974,21 @@ export type RequireRecoveryChangeSetDecision = {
             readonly events: { readonly 'ChangeManagement.RecoveryRequested': RecoveryRequested };
         };
     }, never>;
+    /** @emits RecoveryRequested — exactly once when the command succeeds */
+    readonly Integrating: (changeSet: IntegratingChangeSet, params: RequireRecoveryChangeSetParams) => Result<{
+        readonly RecoveryRequired: {
+            readonly set: { readonly reason: string };
+            readonly events: { readonly 'ChangeManagement.RecoveryRequested': RecoveryRequested };
+        };
+    }, never>;
 };
 
 /**
  * The first postcondition of ChangeSet.requireRecovery that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:171
+ * @see models/change-management/change-set.dt:222
  */
-export function checkRequireRecoveryChangeSetEnsures(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet, params: RequireRecoveryChangeSetParams, value: SuccessOf<RequireRecoveryChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:requireRecovery.changes.reason' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.id' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.proposer' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.targets'> | undefined {
+export function checkRequireRecoveryChangeSetEnsures(changeSet: PublishingChangeSet | PublicationIncompleteChangeSet | IntegratingChangeSet, params: RequireRecoveryChangeSetParams, value: SuccessOf<RequireRecoveryChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:requireRecovery.changes.reason' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.id' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.proposer' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.fingerprint' | 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.targets'> | undefined {
     if ('RecoveryRequired' in value && value.RecoveryRequired !== undefined && changeSet.state === 'Publishing') {
         if (value.RecoveryRequired.aggregate.reason !== params.reason) return { id: 'ChangeManagement.ChangeSet:requireRecovery.changes.reason', outcome: 'RecoveryRequired', kind: 'changes', field: 'reason', source: 'reason = reason' };
         if (value.RecoveryRequired.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.id', outcome: 'RecoveryRequired', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
@@ -1610,12 +2005,20 @@ export function checkRequireRecoveryChangeSetEnsures(changeSet: PublishingChange
         if (value.RecoveryRequired.aggregate.fingerprint !== changeSet.fingerprint) return { id: 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.fingerprint', outcome: 'RecoveryRequired', kind: 'unchanged', field: 'fingerprint', source: 'after.fingerprint == before.fingerprint' };
         if (value.RecoveryRequired.aggregate.targets !== changeSet.targets && !sameList(value.RecoveryRequired.aggregate.targets, changeSet.targets, equalPublicationTarget)) return { id: 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.targets', outcome: 'RecoveryRequired', kind: 'unchanged', field: 'targets', source: 'after.targets == before.targets' };
     }
+    if ('RecoveryRequired' in value && value.RecoveryRequired !== undefined && changeSet.state === 'Integrating') {
+        if (value.RecoveryRequired.aggregate.reason !== params.reason) return { id: 'ChangeManagement.ChangeSet:requireRecovery.changes.reason', outcome: 'RecoveryRequired', kind: 'changes', field: 'reason', source: 'reason = reason' };
+        if (value.RecoveryRequired.aggregate.id !== changeSet.id) return { id: 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.id', outcome: 'RecoveryRequired', kind: 'unchanged', field: 'id', source: 'after.id == before.id' };
+        if (value.RecoveryRequired.aggregate.proposer !== changeSet.proposer) return { id: 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.proposer', outcome: 'RecoveryRequired', kind: 'unchanged', field: 'proposer', source: 'after.proposer == before.proposer' };
+        if (value.RecoveryRequired.aggregate.contentDigest !== changeSet.contentDigest) return { id: 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.contentDigest', outcome: 'RecoveryRequired', kind: 'unchanged', field: 'contentDigest', source: 'after.contentDigest == before.contentDigest' };
+        if (value.RecoveryRequired.aggregate.fingerprint !== changeSet.fingerprint) return { id: 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.fingerprint', outcome: 'RecoveryRequired', kind: 'unchanged', field: 'fingerprint', source: 'after.fingerprint == before.fingerprint' };
+        if (value.RecoveryRequired.aggregate.targets !== changeSet.targets && !sameList(value.RecoveryRequired.aggregate.targets, changeSet.targets, equalPublicationTarget)) return { id: 'ChangeManagement.ChangeSet:requireRecovery->RecoveryRequired.unchanged.targets', outcome: 'RecoveryRequired', kind: 'unchanged', field: 'targets', source: 'after.targets == before.targets' };
+    }
     return undefined;
 }
 /**
  * Build the ChangeSet.requireRecovery command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:171
+ * @see models/change-management/change-set.dt:222
  */
 export function decideRequireRecoveryChangeSet(decision: RequireRecoveryChangeSetDecision): RequireRecoveryChangeSetCommand {
     const targets = { 'RecoveryRequired': 'RecoveryRequired' } as const;
@@ -1632,7 +2035,7 @@ export function decideRequireRecoveryChangeSet(decision: RequireRecoveryChangeSe
 
 /**
  * The parameters of ChangeSet.recover, by name.
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
 export interface RecoverChangeSetParams {
     /** 観測 */
@@ -1646,7 +2049,7 @@ export interface RecoverChangeSetParams {
  * @requires allObserved (全反映先が期待 Revision) else PublicationMismatch: allPublished(targets, observations)
  * @changes none — the command changes no common field
  * @emits ChangeSetCommitted — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
 export type RecoverChangeSetCommand = (
     changeSet: RecoveryRequiredChangeSet,
@@ -1664,7 +2067,7 @@ export type RecoverChangeSetCommand = (
  * @requires allObserved (全反映先が期待 Revision) else PublicationMismatch: allPublished(targets, observations)
  * @changes none — the command changes no common field
  * RecoveryRequired -> Committed — set: nothing; carried over: id, proposer, contentDigest, fingerprint; dropped: targets, reason
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
 export type RecoverChangeSetDecision = {
     /** @emits ChangeSetCommitted — exactly once when the command succeeds */
@@ -1678,7 +2081,7 @@ export type RecoverChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.recover that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
 export function checkRecoverChangeSetRequires(changeSet: RecoveryRequiredChangeSet, params: RecoverChangeSetParams): 'allObserved' | undefined {
     if (!(allPublished(changeSet.targets, params.observations))) return 'allObserved';
@@ -1688,7 +2091,7 @@ export function checkRecoverChangeSetRequires(changeSet: RecoveryRequiredChangeS
 /**
  * The first postcondition of ChangeSet.recover that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
 export function checkRecoverChangeSetEnsures(changeSet: RecoveryRequiredChangeSet, _params: RecoverChangeSetParams, value: SuccessOf<RecoverChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:recover->Committed.unchanged.id' | 'ChangeManagement.ChangeSet:recover->Committed.unchanged.proposer' | 'ChangeManagement.ChangeSet:recover->Committed.unchanged.contentDigest' | 'ChangeManagement.ChangeSet:recover->Committed.unchanged.fingerprint'> | undefined {
     if ('Committed' in value && value.Committed !== undefined && changeSet.state === 'RecoveryRequired') {
@@ -1702,7 +2105,7 @@ export function checkRecoverChangeSetEnsures(changeSet: RecoveryRequiredChangeSe
 /**
  * Build the ChangeSet.recover command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
 export function decideRecoverChangeSet(decision: RecoverChangeSetDecision): RecoverChangeSetCommand {
     const targets = { 'Committed': 'Committed' } as const;
@@ -1729,7 +2132,7 @@ export function decideRecoverChangeSet(decision: RecoverChangeSetDecision): Reco
 
 /**
  * The parameters of ChangeSet.abandon, by name.
- * @see models/change-management/change-set.dt:183
+ * @see models/change-management/change-set.dt:234
  */
 export interface AbandonChangeSetParams {
     readonly reason: string;
@@ -1741,7 +2144,7 @@ export interface AbandonChangeSetParams {
  * 反映を証明できないまま、管理者が反映をあきらめた。認可済みの内容は確定せず、main 上の実際の状態は新しい ChangeSet で統治し直す。
  * @changes none — the command changes no common field
  * @emits PublicationAbandoned — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:183
+ * @see models/change-management/change-set.dt:234
  */
 export type AbandonChangeSetCommand = (
     changeSet: RecoveryRequiredChangeSet,
@@ -1758,7 +2161,7 @@ export type AbandonChangeSetCommand = (
  * Each outcome gives the fields of `set`; the generated bound constructor supplies the aggregate shape, targets, availability, and contract checks.
  * @changes none — the command changes no common field
  * RecoveryRequired -> Cancelled — set: nothing; carried over: id, proposer, contentDigest; dropped: fingerprint, targets, reason
- * @see models/change-management/change-set.dt:183
+ * @see models/change-management/change-set.dt:234
  */
 export type AbandonChangeSetDecision = {
     /** @emits PublicationAbandoned — exactly once when the command succeeds */
@@ -1773,7 +2176,7 @@ export type AbandonChangeSetDecision = {
 /**
  * The first postcondition of ChangeSet.abandon that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:183
+ * @see models/change-management/change-set.dt:234
  */
 export function checkAbandonChangeSetEnsures(changeSet: RecoveryRequiredChangeSet, _params: AbandonChangeSetParams, value: SuccessOf<AbandonChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:abandon->Cancelled.unchanged.id' | 'ChangeManagement.ChangeSet:abandon->Cancelled.unchanged.proposer' | 'ChangeManagement.ChangeSet:abandon->Cancelled.unchanged.contentDigest'> | undefined {
     if ('Cancelled' in value && value.Cancelled !== undefined && changeSet.state === 'RecoveryRequired') {
@@ -1786,7 +2189,7 @@ export function checkAbandonChangeSetEnsures(changeSet: RecoveryRequiredChangeSe
 /**
  * Build the ChangeSet.abandon command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:183
+ * @see models/change-management/change-set.dt:234
  */
 export function decideAbandonChangeSet(decision: AbandonChangeSetDecision): AbandonChangeSetCommand {
     const targets = { 'Cancelled': 'Cancelled' } as const;
@@ -1807,7 +2210,7 @@ export function decideAbandonChangeSet(decision: AbandonChangeSetDecision): Aban
  * 評価後に Governance Revision または基準 Revision が変わった。
  * @changes none — the command changes no common field
  * @emits ChangeSetStaled — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:188
+ * @see models/change-management/change-set.dt:239
  */
 export type MarkStaleChangeSetCommand = (
     changeSet: EvaluatedChangeSet | AuthorizedChangeSet,
@@ -1824,7 +2227,7 @@ export type MarkStaleChangeSetCommand = (
  * @changes none — the command changes no common field
  * Evaluated -> Stale — set: nothing; carried over: id, proposer, contentDigest; dropped: fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence
  * Authorized -> Stale — set: nothing; carried over: id, proposer, contentDigest; dropped: fingerprint, governanceRevision, obligations, targets, approvals, evidence
- * @see models/change-management/change-set.dt:188
+ * @see models/change-management/change-set.dt:239
  */
 export type MarkStaleChangeSetDecision = {
     /** @emits ChangeSetStaled — exactly once when the command succeeds */
@@ -1846,7 +2249,7 @@ export type MarkStaleChangeSetDecision = {
 /**
  * The first postcondition of ChangeSet.markStale that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:188
+ * @see models/change-management/change-set.dt:239
  */
 export function checkMarkStaleChangeSetEnsures(changeSet: EvaluatedChangeSet | AuthorizedChangeSet, value: SuccessOf<MarkStaleChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:markStale->Stale.unchanged.id' | 'ChangeManagement.ChangeSet:markStale->Stale.unchanged.proposer' | 'ChangeManagement.ChangeSet:markStale->Stale.unchanged.contentDigest'> | undefined {
     if ('Stale' in value && value.Stale !== undefined && changeSet.state === 'Evaluated') {
@@ -1864,7 +2267,7 @@ export function checkMarkStaleChangeSetEnsures(changeSet: EvaluatedChangeSet | A
 /**
  * Build the ChangeSet.markStale command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:188
+ * @see models/change-management/change-set.dt:239
  */
 export function decideMarkStaleChangeSet(decision: MarkStaleChangeSetDecision): MarkStaleChangeSetCommand {
     const targets = { 'Stale': 'Stale' } as const;
@@ -1881,7 +2284,7 @@ export function decideMarkStaleChangeSet(decision: MarkStaleChangeSetDecision): 
 
 /**
  * The parameters of ChangeSet.reject, by name.
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
 export interface RejectChangeSetParams {
     /** 主体ID */
@@ -1895,7 +2298,7 @@ export interface RejectChangeSetParams {
  * @requires notProposer (提案者は却下ではなく取消する) else SelfRejection: by != proposer
  * @changes rejectedBy, reason
  * @emits ChangeSetRejected — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
 export type RejectChangeSetCommand = (
     changeSet: EvaluatedChangeSet,
@@ -1913,7 +2316,7 @@ export type RejectChangeSetCommand = (
  * @requires notProposer (提案者は却下ではなく取消する) else SelfRejection: by != proposer
  * @changes rejectedBy, reason
  * Evaluated -> Rejected — set: rejectedBy, reason; carried over: id, proposer, contentDigest; dropped: fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
 export type RejectChangeSetDecision = {
     /** @emits ChangeSetRejected — exactly once when the command succeeds */
@@ -1927,7 +2330,7 @@ export type RejectChangeSetDecision = {
 
 /**
  * The first requirement of ChangeSet.reject that does not hold, in declaration order; `undefined` when all hold.
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
 export function checkRejectChangeSetRequires(changeSet: EvaluatedChangeSet, params: RejectChangeSetParams): 'notProposer' | undefined {
     if (!(!(params.by === changeSet.proposer))) return 'notProposer';
@@ -1937,7 +2340,7 @@ export function checkRejectChangeSetRequires(changeSet: EvaluatedChangeSet, para
 /**
  * The first postcondition of ChangeSet.reject that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
 export function checkRejectChangeSetEnsures(changeSet: EvaluatedChangeSet, params: RejectChangeSetParams, value: SuccessOf<RejectChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:reject.changes.rejectedBy' | 'ChangeManagement.ChangeSet:reject.changes.reason' | 'ChangeManagement.ChangeSet:reject->Rejected.unchanged.id' | 'ChangeManagement.ChangeSet:reject->Rejected.unchanged.proposer' | 'ChangeManagement.ChangeSet:reject->Rejected.unchanged.contentDigest'> | undefined {
     if ('Rejected' in value && value.Rejected !== undefined && changeSet.state === 'Evaluated') {
@@ -1952,7 +2355,7 @@ export function checkRejectChangeSetEnsures(changeSet: EvaluatedChangeSet, param
 /**
  * Build the ChangeSet.reject command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
 export function decideRejectChangeSet(decision: RejectChangeSetDecision): RejectChangeSetCommand {
     const targets = { 'Rejected': 'Rejected' } as const;
@@ -1982,7 +2385,7 @@ export function decideRejectChangeSet(decision: RejectChangeSetDecision): Reject
  * 取消す
  * @changes none — the command changes no common field
  * @emits ChangeSetCancelled — exactly once when the command succeeds
- * @see models/change-management/change-set.dt:198
+ * @see models/change-management/change-set.dt:249
  */
 export type CancelChangeSetCommand = (
     changeSet: DraftChangeSet | EvaluatedChangeSet | StaleChangeSet | AuthorizedChangeSet,
@@ -2001,7 +2404,7 @@ export type CancelChangeSetCommand = (
  * Evaluated -> Cancelled — set: nothing; carried over: id, proposer, contentDigest; dropped: fingerprint, governanceRevision, obligations, blockers, targets, approvals, evidence
  * Stale -> Cancelled — set: nothing; carried over: id, proposer, contentDigest
  * Authorized -> Cancelled — set: nothing; carried over: id, proposer, contentDigest; dropped: fingerprint, governanceRevision, obligations, targets, approvals, evidence
- * @see models/change-management/change-set.dt:198
+ * @see models/change-management/change-set.dt:249
  */
 export type CancelChangeSetDecision = {
     /** @emits ChangeSetCancelled — exactly once when the command succeeds */
@@ -2037,7 +2440,7 @@ export type CancelChangeSetDecision = {
 /**
  * The first postcondition of ChangeSet.cancel that its success value violates (its `changes`, the fields it leaves unchanged, then its `ensures`); `undefined` when all hold.
  * The generated bound command constructor runs this check automatically after the handler and choice check.
- * @see models/change-management/change-set.dt:198
+ * @see models/change-management/change-set.dt:249
  */
 export function checkCancelChangeSetEnsures(changeSet: DraftChangeSet | EvaluatedChangeSet | StaleChangeSet | AuthorizedChangeSet, value: SuccessOf<CancelChangeSetCommand>): Postcondition<'ChangeManagement.ChangeSet:cancel->Cancelled.unchanged.id' | 'ChangeManagement.ChangeSet:cancel->Cancelled.unchanged.proposer' | 'ChangeManagement.ChangeSet:cancel->Cancelled.unchanged.contentDigest'> | undefined {
     if ('Cancelled' in value && value.Cancelled !== undefined && changeSet.state === 'Draft') {
@@ -2065,7 +2468,7 @@ export function checkCancelChangeSetEnsures(changeSet: DraftChangeSet | Evaluate
 /**
  * Build the ChangeSet.cancel command with its generated checks bound.
  * Checks requirements before the handler, then checks the choice and postconditions after it succeeds.
- * @see models/change-management/change-set.dt:198
+ * @see models/change-management/change-set.dt:249
  */
 export function decideCancelChangeSet(decision: CancelChangeSetDecision): CancelChangeSetCommand {
     const targets = { 'Cancelled': 'Cancelled' } as const;
@@ -2106,6 +2509,12 @@ export interface ChangeSetCommands {
     readonly beginPublication: BeginPublicationChangeSetCommand;
     /** 反映を確認する */
     readonly confirmPublication: ConfirmPublicationChangeSetCommand;
+    /** 統合検証を待つ */
+    readonly awaitIntegration: AwaitIntegrationChangeSetCommand;
+    /** 統合検証証跡を記録する */
+    readonly recordIntegrationEvidence: RecordIntegrationEvidenceChangeSetCommand;
+    /** 統合を確認する */
+    readonly confirmIntegration: ConfirmIntegrationChangeSetCommand;
     /** 反映未完了を記録する */
     readonly reportIncomplete: ReportIncompleteChangeSetCommand;
     /** 回復を要求する */
@@ -2126,7 +2535,7 @@ export interface ChangeSetCommands {
  * Events that the commands of ChangeSet may emit.
  * @see models/change-management/change-set.dt:5
  */
-export type ChangeSetEvent = ChangeSetProposed | ChangeSetEvaluated | ApprovalRecorded | ApprovalWithdrawn | EvidenceRecorded | ChangeSetAuthorized | ChangeSetCommitted | PublicationStarted | PublicationIncompleteDetected | RecoveryRequested | PublicationAbandoned | ChangeSetStaled | ChangeSetRejected | ChangeSetCancelled;
+export type ChangeSetEvent = ChangeSetProposed | ChangeSetEvaluated | ApprovalRecorded | ApprovalWithdrawn | EvidenceRecorded | ChangeSetAuthorized | ChangeSetCommitted | PublicationStarted | IntegrationAwaited | IntegrationEvidenceRecorded | PublicationIncompleteDetected | RecoveryRequested | PublicationAbandoned | ChangeSetStaled | ChangeSetRejected | ChangeSetCancelled;
 
 /**
  * Where the commands of ChangeSet can be called: the source states of each command.
@@ -2145,8 +2554,11 @@ export const ChangeSetAvailability: Availability = {
         commit: { '*': ['Authorized'] },
         beginPublication: { '*': ['Authorized'] },
         confirmPublication: { '*': ['Publishing', 'PublicationIncomplete'] },
+        awaitIntegration: { '*': ['Publishing', 'PublicationIncomplete'] },
+        recordIntegrationEvidence: { '*': ['Integrating'] },
+        confirmIntegration: { '*': ['Integrating'] },
         reportIncomplete: { '*': ['Publishing', 'PublicationIncomplete'] },
-        requireRecovery: { '*': ['Publishing', 'PublicationIncomplete'] },
+        requireRecovery: { '*': ['Publishing', 'PublicationIncomplete', 'Integrating'] },
         recover: { '*': ['RecoveryRequired'] },
         abandon: { '*': ['RecoveryRequired'] },
         markStale: { '*': ['Evaluated', 'Authorized'] },
@@ -2157,19 +2569,19 @@ export const ChangeSetAvailability: Availability = {
 
 /**
  * Whether ChangeSet.revise can be called on the changeSet in its state (Draft | Evaluated | Stale).
- * @see models/change-management/change-set.dt:94
+ * @see models/change-management/change-set.dt:111
  */
 export const canReviseChangeSet = (changeSet: ChangeSet): changeSet is DraftChangeSet | EvaluatedChangeSet | StaleChangeSet => isAvailable(ChangeSetAvailability, 'revise', changeSet);
 
 /**
  * The error of ChangeSet.revise called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:94
+ * @see models/change-management/change-set.dt:111
  */
-export type ReviseChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'revise', 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Rejected' | 'Cancelled', 'Draft' | 'Evaluated' | 'Stale'>;
+export type ReviseChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'revise', 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Rejected' | 'Cancelled', 'Draft' | 'Evaluated' | 'Stale'>;
 
 /**
  * ChangeSet.revise for the changeSet in any state: the command in a source state (Draft | Evaluated | Stale), and `ReviseChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:94
+ * @see models/change-management/change-set.dt:111
  */
 export type ReviseChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2178,19 +2590,19 @@ export type ReviseChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.evaluate can be called on the changeSet in its state (Draft | Stale).
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
 export const canEvaluateChangeSet = (changeSet: ChangeSet): changeSet is DraftChangeSet | StaleChangeSet => isAvailable(ChangeSetAvailability, 'evaluate', changeSet);
 
 /**
  * The error of ChangeSet.evaluate called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
-export type EvaluateChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'evaluate', 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Rejected' | 'Cancelled', 'Draft' | 'Stale'>;
+export type EvaluateChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'evaluate', 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Rejected' | 'Cancelled', 'Draft' | 'Stale'>;
 
 /**
  * ChangeSet.evaluate for the changeSet in any state: the command in a source state (Draft | Stale), and `EvaluateChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:99
+ * @see models/change-management/change-set.dt:116
  */
 export type EvaluateChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2199,19 +2611,19 @@ export type EvaluateChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.approve can be called on the changeSet in its state (Evaluated).
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
 export const canApproveChangeSet = (changeSet: ChangeSet): changeSet is EvaluatedChangeSet => isAvailable(ChangeSetAvailability, 'approve', changeSet);
 
 /**
  * The error of ChangeSet.approve called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
-export type ApproveChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'approve', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
+export type ApproveChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'approve', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
 
 /**
  * ChangeSet.approve for the changeSet in any state: the command in a source state (Evaluated), and `ApproveChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:105
+ * @see models/change-management/change-set.dt:122
  */
 export type ApproveChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2220,19 +2632,19 @@ export type ApproveChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.withdrawApproval can be called on the changeSet in its state (Evaluated).
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
 export const canWithdrawApprovalChangeSet = (changeSet: ChangeSet): changeSet is EvaluatedChangeSet => isAvailable(ChangeSetAvailability, 'withdrawApproval', changeSet);
 
 /**
  * The error of ChangeSet.withdrawApproval called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
-export type WithdrawApprovalChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'withdrawApproval', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
+export type WithdrawApprovalChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'withdrawApproval', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
 
 /**
  * ChangeSet.withdrawApproval for the changeSet in any state: the command in a source state (Evaluated), and `WithdrawApprovalChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:113
+ * @see models/change-management/change-set.dt:130
  */
 export type WithdrawApprovalChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2241,19 +2653,19 @@ export type WithdrawApprovalChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.recordEvidence can be called on the changeSet in its state (Evaluated).
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
 export const canRecordEvidenceChangeSet = (changeSet: ChangeSet): changeSet is EvaluatedChangeSet => isAvailable(ChangeSetAvailability, 'recordEvidence', changeSet);
 
 /**
  * The error of ChangeSet.recordEvidence called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
-export type RecordEvidenceChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'recordEvidence', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
+export type RecordEvidenceChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'recordEvidence', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
 
 /**
  * ChangeSet.recordEvidence for the changeSet in any state: the command in a source state (Evaluated), and `RecordEvidenceChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:120
+ * @see models/change-management/change-set.dt:137
  */
 export type RecordEvidenceChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2262,19 +2674,19 @@ export type RecordEvidenceChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.authorize can be called on the changeSet in its state (Evaluated).
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
 export const canAuthorizeChangeSet = (changeSet: ChangeSet): changeSet is EvaluatedChangeSet => isAvailable(ChangeSetAvailability, 'authorize', changeSet);
 
 /**
  * The error of ChangeSet.authorize called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
-export type AuthorizeChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'authorize', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
+export type AuthorizeChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'authorize', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
 
 /**
  * ChangeSet.authorize for the changeSet in any state: the command in a source state (Evaluated), and `AuthorizeChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:128
+ * @see models/change-management/change-set.dt:145
  */
 export type AuthorizeChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2283,19 +2695,19 @@ export type AuthorizeChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.commit can be called on the changeSet in its state (Authorized).
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
 export const canCommitChangeSet = (changeSet: ChangeSet): changeSet is AuthorizedChangeSet => isAvailable(ChangeSetAvailability, 'commit', changeSet);
 
 /**
  * The error of ChangeSet.commit called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
-export type CommitChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'commit', 'Draft' | 'Evaluated' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Authorized'>;
+export type CommitChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'commit', 'Draft' | 'Evaluated' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Authorized'>;
 
 /**
  * ChangeSet.commit for the changeSet in any state: the command in a source state (Authorized), and `CommitChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:140
+ * @see models/change-management/change-set.dt:157
  */
 export type CommitChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2304,19 +2716,19 @@ export type CommitChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.beginPublication can be called on the changeSet in its state (Authorized).
- * @see models/change-management/change-set.dt:148
+ * @see models/change-management/change-set.dt:165
  */
 export const canBeginPublicationChangeSet = (changeSet: ChangeSet): changeSet is AuthorizedChangeSet => isAvailable(ChangeSetAvailability, 'beginPublication', changeSet);
 
 /**
  * The error of ChangeSet.beginPublication called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:148
+ * @see models/change-management/change-set.dt:165
  */
-export type BeginPublicationChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'beginPublication', 'Draft' | 'Evaluated' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Authorized'>;
+export type BeginPublicationChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'beginPublication', 'Draft' | 'Evaluated' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Authorized'>;
 
 /**
  * ChangeSet.beginPublication for the changeSet in any state: the command in a source state (Authorized), and `BeginPublicationChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:148
+ * @see models/change-management/change-set.dt:165
  */
 export type BeginPublicationChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2324,19 +2736,19 @@ export type BeginPublicationChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.confirmPublication can be called on the changeSet in its state (Publishing | PublicationIncomplete).
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
 export const canConfirmPublicationChangeSet = (changeSet: ChangeSet): changeSet is PublishingChangeSet | PublicationIncompleteChangeSet => isAvailable(ChangeSetAvailability, 'confirmPublication', changeSet);
 
 /**
  * The error of ChangeSet.confirmPublication called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
-export type ConfirmPublicationChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'confirmPublication', 'Draft' | 'Evaluated' | 'Authorized' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Publishing' | 'PublicationIncomplete'>;
+export type ConfirmPublicationChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'confirmPublication', 'Draft' | 'Evaluated' | 'Authorized' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Publishing' | 'PublicationIncomplete'>;
 
 /**
  * ChangeSet.confirmPublication for the changeSet in any state: the command in a source state (Publishing | PublicationIncomplete), and `ConfirmPublicationChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:154
+ * @see models/change-management/change-set.dt:172
  */
 export type ConfirmPublicationChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2344,20 +2756,83 @@ export type ConfirmPublicationChangeSetFromAnyState = (
 ) => ReturnType<ConfirmPublicationChangeSetCommand> | Err<ConfirmPublicationChangeSetUnavailable>;
 
 /**
+ * Whether ChangeSet.awaitIntegration can be called on the changeSet in its state (Publishing | PublicationIncomplete).
+ * @see models/change-management/change-set.dt:183
+ */
+export const canAwaitIntegrationChangeSet = (changeSet: ChangeSet): changeSet is PublishingChangeSet | PublicationIncompleteChangeSet => isAvailable(ChangeSetAvailability, 'awaitIntegration', changeSet);
+
+/**
+ * The error of ChangeSet.awaitIntegration called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
+ * @see models/change-management/change-set.dt:183
+ */
+export type AwaitIntegrationChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'awaitIntegration', 'Draft' | 'Evaluated' | 'Authorized' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Publishing' | 'PublicationIncomplete'>;
+
+/**
+ * ChangeSet.awaitIntegration for the changeSet in any state: the command in a source state (Publishing | PublicationIncomplete), and `AwaitIntegrationChangeSetUnavailable` in another.
+ * @see models/change-management/change-set.dt:183
+ */
+export type AwaitIntegrationChangeSetFromAnyState = (
+    changeSet: ChangeSet,
+    params: AwaitIntegrationChangeSetParams,
+) => ReturnType<AwaitIntegrationChangeSetCommand> | Err<AwaitIntegrationChangeSetUnavailable>;
+
+/**
+ * Whether ChangeSet.recordIntegrationEvidence can be called on the changeSet in its state (Integrating).
+ * @see models/change-management/change-set.dt:193
+ */
+export const canRecordIntegrationEvidenceChangeSet = (changeSet: ChangeSet): changeSet is IntegratingChangeSet => isAvailable(ChangeSetAvailability, 'recordIntegrationEvidence', changeSet);
+
+/**
+ * The error of ChangeSet.recordIntegrationEvidence called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
+ * @see models/change-management/change-set.dt:193
+ */
+export type RecordIntegrationEvidenceChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'recordIntegrationEvidence', 'Draft' | 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Integrating'>;
+
+/**
+ * ChangeSet.recordIntegrationEvidence for the changeSet in any state: the command in a source state (Integrating), and `RecordIntegrationEvidenceChangeSetUnavailable` in another.
+ * @see models/change-management/change-set.dt:193
+ */
+export type RecordIntegrationEvidenceChangeSetFromAnyState = (
+    changeSet: ChangeSet,
+    params: RecordIntegrationEvidenceChangeSetParams,
+) => ReturnType<RecordIntegrationEvidenceChangeSetCommand> | Err<RecordIntegrationEvidenceChangeSetUnavailable>;
+
+/**
+ * Whether ChangeSet.confirmIntegration can be called on the changeSet in its state (Integrating).
+ * @see models/change-management/change-set.dt:203
+ */
+export const canConfirmIntegrationChangeSet = (changeSet: ChangeSet): changeSet is IntegratingChangeSet => isAvailable(ChangeSetAvailability, 'confirmIntegration', changeSet);
+
+/**
+ * The error of ChangeSet.confirmIntegration called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
+ * @see models/change-management/change-set.dt:203
+ */
+export type ConfirmIntegrationChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'confirmIntegration', 'Draft' | 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Integrating'>;
+
+/**
+ * ChangeSet.confirmIntegration for the changeSet in any state: the command in a source state (Integrating), and `ConfirmIntegrationChangeSetUnavailable` in another.
+ * @see models/change-management/change-set.dt:203
+ */
+export type ConfirmIntegrationChangeSetFromAnyState = (
+    changeSet: ChangeSet,
+    params: ConfirmIntegrationChangeSetParams,
+) => ReturnType<ConfirmIntegrationChangeSetCommand> | Err<ConfirmIntegrationChangeSetUnavailable>;
+
+/**
  * Whether ChangeSet.reportIncomplete can be called on the changeSet in its state (Publishing | PublicationIncomplete).
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
 export const canReportIncompleteChangeSet = (changeSet: ChangeSet): changeSet is PublishingChangeSet | PublicationIncompleteChangeSet => isAvailable(ChangeSetAvailability, 'reportIncomplete', changeSet);
 
 /**
  * The error of ChangeSet.reportIncomplete called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
-export type ReportIncompleteChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'reportIncomplete', 'Draft' | 'Evaluated' | 'Authorized' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Publishing' | 'PublicationIncomplete'>;
+export type ReportIncompleteChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'reportIncomplete', 'Draft' | 'Evaluated' | 'Authorized' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Publishing' | 'PublicationIncomplete'>;
 
 /**
  * ChangeSet.reportIncomplete for the changeSet in any state: the command in a source state (Publishing | PublicationIncomplete), and `ReportIncompleteChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:162
+ * @see models/change-management/change-set.dt:213
  */
 export type ReportIncompleteChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2365,20 +2840,20 @@ export type ReportIncompleteChangeSetFromAnyState = (
 ) => ReturnType<ReportIncompleteChangeSetCommand> | Err<ReportIncompleteChangeSetUnavailable>;
 
 /**
- * Whether ChangeSet.requireRecovery can be called on the changeSet in its state (Publishing | PublicationIncomplete).
- * @see models/change-management/change-set.dt:171
+ * Whether ChangeSet.requireRecovery can be called on the changeSet in its state (Publishing | PublicationIncomplete | Integrating).
+ * @see models/change-management/change-set.dt:222
  */
-export const canRequireRecoveryChangeSet = (changeSet: ChangeSet): changeSet is PublishingChangeSet | PublicationIncompleteChangeSet => isAvailable(ChangeSetAvailability, 'requireRecovery', changeSet);
+export const canRequireRecoveryChangeSet = (changeSet: ChangeSet): changeSet is PublishingChangeSet | PublicationIncompleteChangeSet | IntegratingChangeSet => isAvailable(ChangeSetAvailability, 'requireRecovery', changeSet);
 
 /**
  * The error of ChangeSet.requireRecovery called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:171
+ * @see models/change-management/change-set.dt:222
  */
-export type RequireRecoveryChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'requireRecovery', 'Draft' | 'Evaluated' | 'Authorized' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Publishing' | 'PublicationIncomplete'>;
+export type RequireRecoveryChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'requireRecovery', 'Draft' | 'Evaluated' | 'Authorized' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Publishing' | 'PublicationIncomplete' | 'Integrating'>;
 
 /**
- * ChangeSet.requireRecovery for the changeSet in any state: the command in a source state (Publishing | PublicationIncomplete), and `RequireRecoveryChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:171
+ * ChangeSet.requireRecovery for the changeSet in any state: the command in a source state (Publishing | PublicationIncomplete | Integrating), and `RequireRecoveryChangeSetUnavailable` in another.
+ * @see models/change-management/change-set.dt:222
  */
 export type RequireRecoveryChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2387,19 +2862,19 @@ export type RequireRecoveryChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.recover can be called on the changeSet in its state (RecoveryRequired).
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
 export const canRecoverChangeSet = (changeSet: ChangeSet): changeSet is RecoveryRequiredChangeSet => isAvailable(ChangeSetAvailability, 'recover', changeSet);
 
 /**
  * The error of ChangeSet.recover called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
-export type RecoverChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'recover', 'Draft' | 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'RecoveryRequired'>;
+export type RecoverChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'recover', 'Draft' | 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'RecoveryRequired'>;
 
 /**
  * ChangeSet.recover for the changeSet in any state: the command in a source state (RecoveryRequired), and `RecoverChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:177
+ * @see models/change-management/change-set.dt:228
  */
 export type RecoverChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2408,19 +2883,19 @@ export type RecoverChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.abandon can be called on the changeSet in its state (RecoveryRequired).
- * @see models/change-management/change-set.dt:183
+ * @see models/change-management/change-set.dt:234
  */
 export const canAbandonChangeSet = (changeSet: ChangeSet): changeSet is RecoveryRequiredChangeSet => isAvailable(ChangeSetAvailability, 'abandon', changeSet);
 
 /**
  * The error of ChangeSet.abandon called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:183
+ * @see models/change-management/change-set.dt:234
  */
-export type AbandonChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'abandon', 'Draft' | 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'RecoveryRequired'>;
+export type AbandonChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'abandon', 'Draft' | 'Evaluated' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'RecoveryRequired'>;
 
 /**
  * ChangeSet.abandon for the changeSet in any state: the command in a source state (RecoveryRequired), and `AbandonChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:183
+ * @see models/change-management/change-set.dt:234
  */
 export type AbandonChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2429,19 +2904,19 @@ export type AbandonChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.markStale can be called on the changeSet in its state (Evaluated | Authorized).
- * @see models/change-management/change-set.dt:188
+ * @see models/change-management/change-set.dt:239
  */
 export const canMarkStaleChangeSet = (changeSet: ChangeSet): changeSet is EvaluatedChangeSet | AuthorizedChangeSet => isAvailable(ChangeSetAvailability, 'markStale', changeSet);
 
 /**
  * The error of ChangeSet.markStale called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:188
+ * @see models/change-management/change-set.dt:239
  */
-export type MarkStaleChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'markStale', 'Draft' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated' | 'Authorized'>;
+export type MarkStaleChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'markStale', 'Draft' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated' | 'Authorized'>;
 
 /**
  * ChangeSet.markStale for the changeSet in any state: the command in a source state (Evaluated | Authorized), and `MarkStaleChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:188
+ * @see models/change-management/change-set.dt:239
  */
 export type MarkStaleChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2449,19 +2924,19 @@ export type MarkStaleChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.reject can be called on the changeSet in its state (Evaluated).
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
 export const canRejectChangeSet = (changeSet: ChangeSet): changeSet is EvaluatedChangeSet => isAvailable(ChangeSetAvailability, 'reject', changeSet);
 
 /**
  * The error of ChangeSet.reject called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
-export type RejectChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'reject', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
+export type RejectChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'reject', 'Draft' | 'Authorized' | 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Stale' | 'Rejected' | 'Cancelled', 'Evaluated'>;
 
 /**
  * ChangeSet.reject for the changeSet in any state: the command in a source state (Evaluated), and `RejectChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:192
+ * @see models/change-management/change-set.dt:243
  */
 export type RejectChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2470,19 +2945,19 @@ export type RejectChangeSetFromAnyState = (
 
 /**
  * Whether ChangeSet.cancel can be called on the changeSet in its state (Draft | Evaluated | Authorized | Stale).
- * @see models/change-management/change-set.dt:198
+ * @see models/change-management/change-set.dt:249
  */
 export const canCancelChangeSet = (changeSet: ChangeSet): changeSet is DraftChangeSet | EvaluatedChangeSet | AuthorizedChangeSet | StaleChangeSet => isAvailable(ChangeSetAvailability, 'cancel', changeSet);
 
 /**
  * The error of ChangeSet.cancel called through `anyStateChangeSetCommands` on the changeSet when its state is not one of its source states.
- * @see models/change-management/change-set.dt:198
+ * @see models/change-management/change-set.dt:249
  */
-export type CancelChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'cancel', 'Publishing' | 'PublicationIncomplete' | 'RecoveryRequired' | 'Committed' | 'Rejected' | 'Cancelled', 'Draft' | 'Evaluated' | 'Authorized' | 'Stale'>;
+export type CancelChangeSetUnavailable = CommandUnavailable<'ChangeManagement.ChangeSet', 'cancel', 'Publishing' | 'PublicationIncomplete' | 'Integrating' | 'RecoveryRequired' | 'Committed' | 'Rejected' | 'Cancelled', 'Draft' | 'Evaluated' | 'Authorized' | 'Stale'>;
 
 /**
  * ChangeSet.cancel for the changeSet in any state: the command in a source state (Draft | Evaluated | Authorized | Stale), and `CancelChangeSetUnavailable` in another.
- * @see models/change-management/change-set.dt:198
+ * @see models/change-management/change-set.dt:249
  */
 export type CancelChangeSetFromAnyState = (
     changeSet: ChangeSet,
@@ -2511,6 +2986,12 @@ export interface ChangeSetCommandsFromAnyState {
     readonly beginPublication: BeginPublicationChangeSetFromAnyState;
     /** 反映を確認する */
     readonly confirmPublication: ConfirmPublicationChangeSetFromAnyState;
+    /** 統合検証を待つ */
+    readonly awaitIntegration: AwaitIntegrationChangeSetFromAnyState;
+    /** 統合検証証跡を記録する */
+    readonly recordIntegrationEvidence: RecordIntegrationEvidenceChangeSetFromAnyState;
+    /** 統合を確認する */
+    readonly confirmIntegration: ConfirmIntegrationChangeSetFromAnyState;
     /** 反映未完了を記録する */
     readonly reportIncomplete: ReportIncompleteChangeSetFromAnyState;
     /** 回復を要求する */
@@ -2543,7 +3024,7 @@ export const availableChangeSetCommands = (changeSet: ChangeSet): (keyof ChangeS
  * One observed transition of ChangeSet, for validateChangeSetTransition.
  * @see models/change-management/change-set.dt:5
  */
-export type ChangeSetTransition = { readonly command: 'propose'; readonly params: ProposeChangeSetParams; readonly result: ReturnType<ProposeChangeSetCommand> } | { readonly command: 'revise'; readonly before: ChangeSet; readonly params: ReviseChangeSetParams; readonly result: ReturnType<ReviseChangeSetFromAnyState> } | { readonly command: 'evaluate'; readonly before: ChangeSet; readonly params: EvaluateChangeSetParams; readonly result: ReturnType<EvaluateChangeSetFromAnyState> } | { readonly command: 'approve'; readonly before: ChangeSet; readonly params: ApproveChangeSetParams; readonly result: ReturnType<ApproveChangeSetFromAnyState> } | { readonly command: 'withdrawApproval'; readonly before: ChangeSet; readonly params: WithdrawApprovalChangeSetParams; readonly result: ReturnType<WithdrawApprovalChangeSetFromAnyState> } | { readonly command: 'recordEvidence'; readonly before: ChangeSet; readonly params: RecordEvidenceChangeSetParams; readonly result: ReturnType<RecordEvidenceChangeSetFromAnyState> } | { readonly command: 'authorize'; readonly before: ChangeSet; readonly params: AuthorizeChangeSetParams; readonly result: ReturnType<AuthorizeChangeSetFromAnyState> } | { readonly command: 'commit'; readonly before: ChangeSet; readonly params: CommitChangeSetParams; readonly result: ReturnType<CommitChangeSetFromAnyState> } | { readonly command: 'beginPublication'; readonly before: ChangeSet; readonly params: {}; readonly result: ReturnType<BeginPublicationChangeSetFromAnyState> } | { readonly command: 'confirmPublication'; readonly before: ChangeSet; readonly params: ConfirmPublicationChangeSetParams; readonly result: ReturnType<ConfirmPublicationChangeSetFromAnyState> } | { readonly command: 'reportIncomplete'; readonly before: ChangeSet; readonly params: ReportIncompleteChangeSetParams; readonly result: ReturnType<ReportIncompleteChangeSetFromAnyState> } | { readonly command: 'requireRecovery'; readonly before: ChangeSet; readonly params: RequireRecoveryChangeSetParams; readonly result: ReturnType<RequireRecoveryChangeSetFromAnyState> } | { readonly command: 'recover'; readonly before: ChangeSet; readonly params: RecoverChangeSetParams; readonly result: ReturnType<RecoverChangeSetFromAnyState> } | { readonly command: 'abandon'; readonly before: ChangeSet; readonly params: AbandonChangeSetParams; readonly result: ReturnType<AbandonChangeSetFromAnyState> } | { readonly command: 'markStale'; readonly before: ChangeSet; readonly params: {}; readonly result: ReturnType<MarkStaleChangeSetFromAnyState> } | { readonly command: 'reject'; readonly before: ChangeSet; readonly params: RejectChangeSetParams; readonly result: ReturnType<RejectChangeSetFromAnyState> } | { readonly command: 'cancel'; readonly before: ChangeSet; readonly params: {}; readonly result: ReturnType<CancelChangeSetFromAnyState> };
+export type ChangeSetTransition = { readonly command: 'propose'; readonly params: ProposeChangeSetParams; readonly result: ReturnType<ProposeChangeSetCommand> } | { readonly command: 'revise'; readonly before: ChangeSet; readonly params: ReviseChangeSetParams; readonly result: ReturnType<ReviseChangeSetFromAnyState> } | { readonly command: 'evaluate'; readonly before: ChangeSet; readonly params: EvaluateChangeSetParams; readonly result: ReturnType<EvaluateChangeSetFromAnyState> } | { readonly command: 'approve'; readonly before: ChangeSet; readonly params: ApproveChangeSetParams; readonly result: ReturnType<ApproveChangeSetFromAnyState> } | { readonly command: 'withdrawApproval'; readonly before: ChangeSet; readonly params: WithdrawApprovalChangeSetParams; readonly result: ReturnType<WithdrawApprovalChangeSetFromAnyState> } | { readonly command: 'recordEvidence'; readonly before: ChangeSet; readonly params: RecordEvidenceChangeSetParams; readonly result: ReturnType<RecordEvidenceChangeSetFromAnyState> } | { readonly command: 'authorize'; readonly before: ChangeSet; readonly params: AuthorizeChangeSetParams; readonly result: ReturnType<AuthorizeChangeSetFromAnyState> } | { readonly command: 'commit'; readonly before: ChangeSet; readonly params: CommitChangeSetParams; readonly result: ReturnType<CommitChangeSetFromAnyState> } | { readonly command: 'beginPublication'; readonly before: ChangeSet; readonly params: {}; readonly result: ReturnType<BeginPublicationChangeSetFromAnyState> } | { readonly command: 'confirmPublication'; readonly before: ChangeSet; readonly params: ConfirmPublicationChangeSetParams; readonly result: ReturnType<ConfirmPublicationChangeSetFromAnyState> } | { readonly command: 'awaitIntegration'; readonly before: ChangeSet; readonly params: AwaitIntegrationChangeSetParams; readonly result: ReturnType<AwaitIntegrationChangeSetFromAnyState> } | { readonly command: 'recordIntegrationEvidence'; readonly before: ChangeSet; readonly params: RecordIntegrationEvidenceChangeSetParams; readonly result: ReturnType<RecordIntegrationEvidenceChangeSetFromAnyState> } | { readonly command: 'confirmIntegration'; readonly before: ChangeSet; readonly params: ConfirmIntegrationChangeSetParams; readonly result: ReturnType<ConfirmIntegrationChangeSetFromAnyState> } | { readonly command: 'reportIncomplete'; readonly before: ChangeSet; readonly params: ReportIncompleteChangeSetParams; readonly result: ReturnType<ReportIncompleteChangeSetFromAnyState> } | { readonly command: 'requireRecovery'; readonly before: ChangeSet; readonly params: RequireRecoveryChangeSetParams; readonly result: ReturnType<RequireRecoveryChangeSetFromAnyState> } | { readonly command: 'recover'; readonly before: ChangeSet; readonly params: RecoverChangeSetParams; readonly result: ReturnType<RecoverChangeSetFromAnyState> } | { readonly command: 'abandon'; readonly before: ChangeSet; readonly params: AbandonChangeSetParams; readonly result: ReturnType<AbandonChangeSetFromAnyState> } | { readonly command: 'markStale'; readonly before: ChangeSet; readonly params: {}; readonly result: ReturnType<MarkStaleChangeSetFromAnyState> } | { readonly command: 'reject'; readonly before: ChangeSet; readonly params: RejectChangeSetParams; readonly result: ReturnType<RejectChangeSetFromAnyState> } | { readonly command: 'cancel'; readonly before: ChangeSet; readonly params: {}; readonly result: ReturnType<CancelChangeSetFromAnyState> };
 
 /**
  * Checks one observed transition of ChangeSet against its generated contracts.
@@ -2551,9 +3032,9 @@ export type ChangeSetTransition = { readonly command: 'propose'; readonly params
  */
 export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Record<string, never>): TransitionValidation {
     const violations: TransitionViolation[] = [];
-    const commandSites = { 'propose': { file: 'models/change-management/change-set.dt', line: 88 }, 'revise': { file: 'models/change-management/change-set.dt', line: 94 }, 'evaluate': { file: 'models/change-management/change-set.dt', line: 99 }, 'approve': { file: 'models/change-management/change-set.dt', line: 105 }, 'withdrawApproval': { file: 'models/change-management/change-set.dt', line: 113 }, 'recordEvidence': { file: 'models/change-management/change-set.dt', line: 120 }, 'authorize': { file: 'models/change-management/change-set.dt', line: 128 }, 'commit': { file: 'models/change-management/change-set.dt', line: 140 }, 'beginPublication': { file: 'models/change-management/change-set.dt', line: 148 }, 'confirmPublication': { file: 'models/change-management/change-set.dt', line: 154 }, 'reportIncomplete': { file: 'models/change-management/change-set.dt', line: 162 }, 'requireRecovery': { file: 'models/change-management/change-set.dt', line: 171 }, 'recover': { file: 'models/change-management/change-set.dt', line: 177 }, 'abandon': { file: 'models/change-management/change-set.dt', line: 183 }, 'markStale': { file: 'models/change-management/change-set.dt', line: 188 }, 'reject': { file: 'models/change-management/change-set.dt', line: 192 }, 'cancel': { file: 'models/change-management/change-set.dt', line: 198 } };
-    const requirementSources: Record<string, string> = { ...{ 'knownRevision': 'governanceRevision >= 0' }, ...{ 'notProposer': 'approval.approver != proposer' }, ...{ 'sameEvaluation': 'approval.fingerprint == fingerprint' }, ...{ 'hasApproval': 'approvals.some(a => a.approver == approver)' }, ...{ 'notProposer': 'submitted.verifier != proposer' }, ...{ 'sameEvaluation': 'submitted.fingerprint == fingerprint' }, ...{ 'current': 'governanceRevision == currentGovernanceRevision && fingerprint == currentFingerprint' }, ...{ 'noBlockers': 'blockers.length == 0' }, ...{ 'obligationsMet': 'allSatisfied(obligations, approvals, evidence, proposer, fingerprint)' }, ...{ 'internalOnly': 'targets.length == 0' }, ...{ 'current': 'governanceRevision == currentGovernanceRevision' }, ...{ 'hasTargets': 'targets.length > 0' }, ...{ 'allObserved': 'allPublished(targets, observations)' }, ...{ 'notAllObserved': '!allPublished(targets, observations)' }, ...{ 'notProposer': 'by != proposer' } };
-    const invariantSources: Record<string, string> = { ...{ 'integer.governanceRevision': 'governanceRevision contains only integers' }, ...{ 'approvalsForThisEvaluation': 'approvals.every(a => a.fingerprint == fingerprint && a.approver != proposer)' }, ...{ 'evidenceForThisEvaluation': 'evidence.every(e => e.fingerprint == fingerprint && e.verifier != proposer)' }, ...{ 'obligationsMet': 'allSatisfied(obligations, approvals, evidence, proposer, fingerprint)' }, ...{ 'hasTargets': 'targets.length > 0' }, ...{ 'publishingObligationsMet': 'allSatisfied(obligations, approvals, evidence, proposer, fingerprint)' }, ...{ 'notAllPublished': '!allPublished(targets, observations)' }, ...{ 'committedFingerprint': 'fingerprint.length == 64' } };
+    const commandSites = { 'propose': { file: 'models/change-management/change-set.dt', line: 105 }, 'revise': { file: 'models/change-management/change-set.dt', line: 111 }, 'evaluate': { file: 'models/change-management/change-set.dt', line: 116 }, 'approve': { file: 'models/change-management/change-set.dt', line: 122 }, 'withdrawApproval': { file: 'models/change-management/change-set.dt', line: 130 }, 'recordEvidence': { file: 'models/change-management/change-set.dt', line: 137 }, 'authorize': { file: 'models/change-management/change-set.dt', line: 145 }, 'commit': { file: 'models/change-management/change-set.dt', line: 157 }, 'beginPublication': { file: 'models/change-management/change-set.dt', line: 165 }, 'confirmPublication': { file: 'models/change-management/change-set.dt', line: 172 }, 'awaitIntegration': { file: 'models/change-management/change-set.dt', line: 183 }, 'recordIntegrationEvidence': { file: 'models/change-management/change-set.dt', line: 193 }, 'confirmIntegration': { file: 'models/change-management/change-set.dt', line: 203 }, 'reportIncomplete': { file: 'models/change-management/change-set.dt', line: 213 }, 'requireRecovery': { file: 'models/change-management/change-set.dt', line: 222 }, 'recover': { file: 'models/change-management/change-set.dt', line: 228 }, 'abandon': { file: 'models/change-management/change-set.dt', line: 234 }, 'markStale': { file: 'models/change-management/change-set.dt', line: 239 }, 'reject': { file: 'models/change-management/change-set.dt', line: 243 }, 'cancel': { file: 'models/change-management/change-set.dt', line: 249 } };
+    const requirementSources: Record<string, string> = { ...{ 'knownRevision': 'governanceRevision >= 0' }, ...{ 'notProposer': 'approval.approver != proposer' }, ...{ 'sameEvaluation': 'approval.fingerprint == fingerprint' }, ...{ 'hasApproval': 'approvals.some(a => a.approver == approver)' }, ...{ 'notProposer': 'submitted.verifier != proposer' }, ...{ 'sameEvaluation': 'submitted.fingerprint == fingerprint' }, ...{ 'current': 'governanceRevision == currentGovernanceRevision && fingerprint == currentFingerprint' }, ...{ 'noBlockers': 'blockers.length == 0' }, ...{ 'obligationsMet': 'allSatisfied(obligations, approvals, evidence, proposer, fingerprint)' }, ...{ 'internalOnly': 'targets.length == 0' }, ...{ 'current': 'governanceRevision == currentGovernanceRevision' }, ...{ 'hasTargets': 'targets.length > 0' }, ...{ 'allObserved': 'allPublished(targets, observations)' }, ...{ 'noUnverifiedIntegration': 'integrated(obligations, observations, [], proposer)' }, ...{ 'needsIntegration': '!integrated(obligations, observations, [], proposer)' }, ...{ 'forCombined': 'observations.some(o => o.combined != null && o.combined == submitted.revision)' }, ...{ 'integrationVerified': 'integrated(obligations, observations, integrationEvidence, proposer)' }, ...{ 'notAllObserved': '!allPublished(targets, observations)' }, ...{ 'notProposer': 'by != proposer' } };
+    const invariantSources: Record<string, string> = { ...{ 'integer.governanceRevision': 'governanceRevision contains only integers' }, ...{ 'approvalsForThisEvaluation': 'approvals.every(a => a.fingerprint == fingerprint && a.approver != proposer)' }, ...{ 'evidenceForThisEvaluation': 'evidence.every(e => e.fingerprint == fingerprint && e.verifier != proposer)' }, ...{ 'obligationsMet': 'allSatisfied(obligations, approvals, evidence, proposer, fingerprint)' }, ...{ 'hasTargets': 'targets.length > 0' }, ...{ 'publishingObligationsMet': 'allSatisfied(obligations, approvals, evidence, proposer, fingerprint)' }, ...{ 'notAllPublished': '!allPublished(targets, observations)' }, ...{ 'integratingPublished': 'allPublished(targets, observations)' }, ...{ 'integrationEvidenceForCombined': 'integrationEvidence.every(e => e.verifier != proposer && observations.some(o => o.combined != null && o.combined == e.revision))' }, ...{ 'committedFingerprint': 'fingerprint.length == 64' } };
     const invalid = (kind: TransitionViolation['kind'], id: string, expected: string, actual: unknown, source = id): void => { violations.push({ kind, id, source, expected, actual, site: commandSites[t.command] }); };
     const result = (): TransitionValidation => violations.length ? { ok: false, violations } : { ok: true };
     const transitionErrorType = (value: unknown): string | undefined => { if (!value || typeof value !== 'object' || !('error' in value)) return undefined; const error = value.error; return error && typeof error === 'object' && 'type' in error && typeof error.type === 'string' ? error.type : undefined; };
@@ -2567,7 +3048,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [{ key: 'ChangeManagement.ChangeSetProposed', lower: 1, upper: 1, from: [], to: ['Draft'], id: 'ChangeManagement.ChangeSet:propose:emits:ChangeManagement.ChangeSetProposed', source: 'ChangeManagement.ChangeSetProposed', site: { file: 'models/change-management/change-set.dt', line: 88 } }], undefined, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 88 });
+            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [{ key: 'ChangeManagement.ChangeSetProposed', lower: 1, upper: 1, from: [], to: ['Draft'], id: 'ChangeManagement.ChangeSet:propose:emits:ChangeManagement.ChangeSetProposed', source: 'ChangeManagement.ChangeSetProposed', site: { file: 'models/change-management/change-set.dt', line: 105 } }], undefined, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 105 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2589,13 +3070,13 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Draft'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 94 });
+            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Draft'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 111 });
                 violations.push(...eventViolations);
             }
-            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 94 });
+            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 111 });
                 violations.push(...eventViolations);
             }
-            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Stale'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 94 });
+            if ('Draft' in t.result.value && t.result.value['Draft'] !== undefined && ['Stale'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Draft'].events, [], t.before.state, 'Draft', true, { file: 'models/change-management/change-set.dt', line: 111 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2625,10 +3106,10 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Draft'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.ChangeSetEvaluated', lower: 1, upper: 1, from: ['Draft'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:evaluate:emits:ChangeManagement.ChangeSetEvaluated', source: 'ChangeManagement.ChangeSetEvaluated', site: { file: 'models/change-management/change-set.dt', line: 99 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 99 });
+            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Draft'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.ChangeSetEvaluated', lower: 1, upper: 1, from: ['Draft'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:evaluate:emits:ChangeManagement.ChangeSetEvaluated', source: 'ChangeManagement.ChangeSetEvaluated', site: { file: 'models/change-management/change-set.dt', line: 116 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 116 });
                 violations.push(...eventViolations);
             }
-            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Stale'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.ChangeSetEvaluated', lower: 1, upper: 1, from: ['Stale'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:evaluate:emits:ChangeManagement.ChangeSetEvaluated', source: 'ChangeManagement.ChangeSetEvaluated', site: { file: 'models/change-management/change-set.dt', line: 99 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 99 });
+            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Stale'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.ChangeSetEvaluated', lower: 1, upper: 1, from: ['Stale'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:evaluate:emits:ChangeManagement.ChangeSetEvaluated', source: 'ChangeManagement.ChangeSetEvaluated', site: { file: 'models/change-management/change-set.dt', line: 116 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 116 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2651,7 +3132,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.ApprovalRecorded', lower: 1, upper: 1, from: ['Evaluated'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:approve:emits:ChangeManagement.ApprovalRecorded', source: 'ChangeManagement.ApprovalRecorded', site: { file: 'models/change-management/change-set.dt', line: 105 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 105 });
+            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.ApprovalRecorded', lower: 1, upper: 1, from: ['Evaluated'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:approve:emits:ChangeManagement.ApprovalRecorded', source: 'ChangeManagement.ApprovalRecorded', site: { file: 'models/change-management/change-set.dt', line: 122 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 122 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2674,7 +3155,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.ApprovalWithdrawn', lower: 1, upper: 1, from: ['Evaluated'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:withdrawApproval:emits:ChangeManagement.ApprovalWithdrawn', source: 'ChangeManagement.ApprovalWithdrawn', site: { file: 'models/change-management/change-set.dt', line: 113 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 113 });
+            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.ApprovalWithdrawn', lower: 1, upper: 1, from: ['Evaluated'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:withdrawApproval:emits:ChangeManagement.ApprovalWithdrawn', source: 'ChangeManagement.ApprovalWithdrawn', site: { file: 'models/change-management/change-set.dt', line: 130 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 130 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2697,7 +3178,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.EvidenceRecorded', lower: 1, upper: 1, from: ['Evaluated'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:recordEvidence:emits:ChangeManagement.EvidenceRecorded', source: 'ChangeManagement.EvidenceRecorded', site: { file: 'models/change-management/change-set.dt', line: 120 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 120 });
+            if ('Evaluated' in t.result.value && t.result.value['Evaluated'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Evaluated'].events, [{ key: 'ChangeManagement.EvidenceRecorded', lower: 1, upper: 1, from: ['Evaluated'], to: ['Evaluated'], id: 'ChangeManagement.ChangeSet:recordEvidence:emits:ChangeManagement.EvidenceRecorded', source: 'ChangeManagement.EvidenceRecorded', site: { file: 'models/change-management/change-set.dt', line: 137 } }], t.before.state, 'Evaluated', true, { file: 'models/change-management/change-set.dt', line: 137 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2723,7 +3204,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Authorized' in t.result.value && t.result.value['Authorized'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Authorized'].events, [{ key: 'ChangeManagement.ChangeSetAuthorized', lower: 1, upper: 1, from: ['Evaluated'], to: ['Authorized'], id: 'ChangeManagement.ChangeSet:authorize:emits:ChangeManagement.ChangeSetAuthorized', source: 'ChangeManagement.ChangeSetAuthorized', site: { file: 'models/change-management/change-set.dt', line: 128 } }], t.before.state, 'Authorized', true, { file: 'models/change-management/change-set.dt', line: 128 });
+            if ('Authorized' in t.result.value && t.result.value['Authorized'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Authorized'].events, [{ key: 'ChangeManagement.ChangeSetAuthorized', lower: 1, upper: 1, from: ['Evaluated'], to: ['Authorized'], id: 'ChangeManagement.ChangeSet:authorize:emits:ChangeManagement.ChangeSetAuthorized', source: 'ChangeManagement.ChangeSetAuthorized', site: { file: 'models/change-management/change-set.dt', line: 145 } }], t.before.state, 'Authorized', true, { file: 'models/change-management/change-set.dt', line: 145 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2749,7 +3230,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['Authorized'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['Authorized'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:commit:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 140 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 140 });
+            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['Authorized'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['Authorized'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:commit:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 157 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 157 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2772,7 +3253,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Publishing' in t.result.value && t.result.value['Publishing'] !== undefined && ['Authorized'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Publishing'].events, [{ key: 'ChangeManagement.PublicationStarted', lower: 1, upper: 1, from: ['Authorized'], to: ['Publishing'], id: 'ChangeManagement.ChangeSet:beginPublication:emits:ChangeManagement.PublicationStarted', source: 'ChangeManagement.PublicationStarted', site: { file: 'models/change-management/change-set.dt', line: 148 } }], t.before.state, 'Publishing', true, { file: 'models/change-management/change-set.dt', line: 148 });
+            if ('Publishing' in t.result.value && t.result.value['Publishing'] !== undefined && ['Authorized'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Publishing'].events, [{ key: 'ChangeManagement.PublicationStarted', lower: 1, upper: 1, from: ['Authorized'], to: ['Publishing'], id: 'ChangeManagement.ChangeSet:beginPublication:emits:ChangeManagement.PublicationStarted', source: 'ChangeManagement.PublicationStarted', site: { file: 'models/change-management/change-set.dt', line: 165 } }], t.before.state, 'Publishing', true, { file: 'models/change-management/change-set.dt', line: 165 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2787,7 +3268,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
                 if (t.before.state === 'Publishing') failed = checkConfirmPublicationChangeSetRequires(t.before, t.params);
                 if (t.before.state === 'PublicationIncomplete') failed = checkConfirmPublicationChangeSetRequires(t.before, t.params);
                 if (failed !== undefined) {
-                    const expected: Record<string, string> = { 'allObserved': 'ChangeManagement.PublicationMismatch', 'current': 'ChangeManagement.StaleEvaluation' };
+                    const expected: Record<string, string> = { 'allObserved': 'ChangeManagement.PublicationMismatch', 'noUnverifiedIntegration': 'ChangeManagement.IntegrationUnverified', 'current': 'ChangeManagement.StaleEvaluation' };
                     const expectedError = expected[failed];
                     if (t.result.ok) invalid('requires', 'ChangeManagement.ChangeSet:confirmPublication:requires:' + failed, expectedError ?? 'the requirement error', 'ok', requirementSources[failed] ?? failed); else if (expectedError === undefined || t.result.error.type !== expectedError) invalid('requires', 'ChangeManagement.ChangeSet:confirmPublication:requires:' + failed, expectedError ?? 'the requirement error', t.result.error.type, requirementSources[failed] ?? failed);
                 } else if (!t.result.ok) { const declaredErrors: readonly string[] = []; if (!declaredErrors.includes(t.result.error.type)) invalid('error', 'confirmPublication', 'a declared command error other than a requirement error', t.result.error.type); }
@@ -2802,10 +3283,89 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['Publishing'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['Publishing'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:confirmPublication:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 154 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 154 });
+            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['Publishing'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['Publishing'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:confirmPublication:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 172 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 172 });
                 violations.push(...eventViolations);
             }
-            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['PublicationIncomplete'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['PublicationIncomplete'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:confirmPublication:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 154 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 154 });
+            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['PublicationIncomplete'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['PublicationIncomplete'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:confirmPublication:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 172 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 172 });
+                violations.push(...eventViolations);
+            }
+            return result();
+        }
+        case 'awaitIntegration': {
+                if (!('before' in t)) { invalid('availability', 'awaitIntegration', 'before aggregate is present', undefined); return result(); }
+                if (!canAwaitIntegrationChangeSet(t.before)) { if (!t.result.ok && (transitionErrorType(t.result) === ('Command' + 'Unavailable'))) return result(); invalid('availability', 'awaitIntegration', 'before is a source for ChangeSet.awaitIntegration', t.before); }
+                let failed: string | undefined;
+                if (t.before.state === 'Publishing') failed = checkAwaitIntegrationChangeSetRequires(t.before, t.params);
+                if (t.before.state === 'PublicationIncomplete') failed = checkAwaitIntegrationChangeSetRequires(t.before, t.params);
+                if (failed !== undefined) {
+                    const expected: Record<string, string> = { 'allObserved': 'ChangeManagement.PublicationMismatch', 'needsIntegration': 'ChangeManagement.NoIntegrationNeeded' };
+                    const expectedError = expected[failed];
+                    if (t.result.ok) invalid('requires', 'ChangeManagement.ChangeSet:awaitIntegration:requires:' + failed, expectedError ?? 'the requirement error', 'ok', requirementSources[failed] ?? failed); else if (expectedError === undefined || t.result.error.type !== expectedError) invalid('requires', 'ChangeManagement.ChangeSet:awaitIntegration:requires:' + failed, expectedError ?? 'the requirement error', t.result.error.type, requirementSources[failed] ?? failed);
+                } else if (!t.result.ok) { const declaredErrors: readonly string[] = []; if (!declaredErrors.includes(t.result.error.type)) invalid('error', 'awaitIntegration', 'a declared command error other than a requirement error', t.result.error.type); }
+                if (!t.result.ok) return result();
+            if (t.before.state === 'Publishing') { const postcondition = checkAwaitIntegrationChangeSetEnsures(t.before, t.params, t.result.value);
+              if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
+            }
+            if (t.before.state === 'PublicationIncomplete') { const postcondition = checkAwaitIntegrationChangeSetEnsures(t.before, t.params, t.result.value);
+              if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
+            }
+            { const made = Object.values(t.result.value).find((x) => x !== undefined); if (made) {
+              const invariantFailures = checkChangeSet(made.aggregate);
+              if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
+            } }
+            if ('Integrating' in t.result.value && t.result.value['Integrating'] !== undefined && ['Publishing'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Integrating'].events, [{ key: 'ChangeManagement.IntegrationAwaited', lower: 1, upper: 1, from: ['Publishing'], to: ['Integrating'], id: 'ChangeManagement.ChangeSet:awaitIntegration:emits:ChangeManagement.IntegrationAwaited', source: 'ChangeManagement.IntegrationAwaited', site: { file: 'models/change-management/change-set.dt', line: 183 } }], t.before.state, 'Integrating', true, { file: 'models/change-management/change-set.dt', line: 183 });
+                violations.push(...eventViolations);
+            }
+            if ('Integrating' in t.result.value && t.result.value['Integrating'] !== undefined && ['PublicationIncomplete'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Integrating'].events, [{ key: 'ChangeManagement.IntegrationAwaited', lower: 1, upper: 1, from: ['PublicationIncomplete'], to: ['Integrating'], id: 'ChangeManagement.ChangeSet:awaitIntegration:emits:ChangeManagement.IntegrationAwaited', source: 'ChangeManagement.IntegrationAwaited', site: { file: 'models/change-management/change-set.dt', line: 183 } }], t.before.state, 'Integrating', true, { file: 'models/change-management/change-set.dt', line: 183 });
+                violations.push(...eventViolations);
+            }
+            return result();
+        }
+        case 'recordIntegrationEvidence': {
+                if (!('before' in t)) { invalid('availability', 'recordIntegrationEvidence', 'before aggregate is present', undefined); return result(); }
+                if (!canRecordIntegrationEvidenceChangeSet(t.before)) { if (!t.result.ok && (transitionErrorType(t.result) === ('Command' + 'Unavailable'))) return result(); invalid('availability', 'recordIntegrationEvidence', 'before is a source for ChangeSet.recordIntegrationEvidence', t.before); }
+                let failed: string | undefined;
+                if (t.before.state === 'Integrating') failed = checkRecordIntegrationEvidenceChangeSetRequires(t.before, t.params);
+                if (failed !== undefined) {
+                    const expected: Record<string, string> = { 'notProposer': 'ChangeManagement.SelfVerification', 'forCombined': 'ChangeManagement.NotCombinedRevision' };
+                    const expectedError = expected[failed];
+                    if (t.result.ok) invalid('requires', 'ChangeManagement.ChangeSet:recordIntegrationEvidence:requires:' + failed, expectedError ?? 'the requirement error', 'ok', requirementSources[failed] ?? failed); else if (expectedError === undefined || t.result.error.type !== expectedError) invalid('requires', 'ChangeManagement.ChangeSet:recordIntegrationEvidence:requires:' + failed, expectedError ?? 'the requirement error', t.result.error.type, requirementSources[failed] ?? failed);
+                } else if (!t.result.ok) { const declaredErrors: readonly string[] = []; if (!declaredErrors.includes(t.result.error.type)) invalid('error', 'recordIntegrationEvidence', 'a declared command error other than a requirement error', t.result.error.type); }
+                if (!t.result.ok) return result();
+            if (t.before.state === 'Integrating') { const postcondition = checkRecordIntegrationEvidenceChangeSetEnsures(t.before, t.params, t.result.value);
+              if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
+            }
+            { const made = Object.values(t.result.value).find((x) => x !== undefined); if (made) {
+              const invariantFailures = checkChangeSet(made.aggregate);
+              if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
+            } }
+            if ('Integrating' in t.result.value && t.result.value['Integrating'] !== undefined && ['Integrating'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Integrating'].events, [{ key: 'ChangeManagement.IntegrationEvidenceRecorded', lower: 1, upper: 1, from: ['Integrating'], to: ['Integrating'], id: 'ChangeManagement.ChangeSet:recordIntegrationEvidence:emits:ChangeManagement.IntegrationEvidenceRecorded', source: 'ChangeManagement.IntegrationEvidenceRecorded', site: { file: 'models/change-management/change-set.dt', line: 193 } }], t.before.state, 'Integrating', true, { file: 'models/change-management/change-set.dt', line: 193 });
+                violations.push(...eventViolations);
+            }
+            return result();
+        }
+        case 'confirmIntegration': {
+                if (!('before' in t)) { invalid('availability', 'confirmIntegration', 'before aggregate is present', undefined); return result(); }
+                if (!canConfirmIntegrationChangeSet(t.before)) { if (!t.result.ok && (transitionErrorType(t.result) === ('Command' + 'Unavailable'))) return result(); invalid('availability', 'confirmIntegration', 'before is a source for ChangeSet.confirmIntegration', t.before); }
+                const violationsBeforeParams = violations.length;
+                if (!Number.isInteger(t.params.currentGovernanceRevision)) invalid('requires', 'ChangeManagement.ChangeSet:confirmIntegration:params:integer.currentGovernanceRevision', 'Int parameter contains only integers', t.params.currentGovernanceRevision, 'currentGovernanceRevision contains only integers');
+                if (violations.length > violationsBeforeParams) return result();
+                let failed: string | undefined;
+                if (t.before.state === 'Integrating') failed = checkConfirmIntegrationChangeSetRequires(t.before, t.params);
+                if (failed !== undefined) {
+                    const expected: Record<string, string> = { 'integrationVerified': 'ChangeManagement.IntegrationUnverified', 'current': 'ChangeManagement.StaleEvaluation' };
+                    const expectedError = expected[failed];
+                    if (t.result.ok) invalid('requires', 'ChangeManagement.ChangeSet:confirmIntegration:requires:' + failed, expectedError ?? 'the requirement error', 'ok', requirementSources[failed] ?? failed); else if (expectedError === undefined || t.result.error.type !== expectedError) invalid('requires', 'ChangeManagement.ChangeSet:confirmIntegration:requires:' + failed, expectedError ?? 'the requirement error', t.result.error.type, requirementSources[failed] ?? failed);
+                } else if (!t.result.ok) { const declaredErrors: readonly string[] = []; if (!declaredErrors.includes(t.result.error.type)) invalid('error', 'confirmIntegration', 'a declared command error other than a requirement error', t.result.error.type); }
+                if (!t.result.ok) return result();
+            if (t.before.state === 'Integrating') { const postcondition = checkConfirmIntegrationChangeSetEnsures(t.before, t.params, t.result.value);
+              if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
+            }
+            { const made = Object.values(t.result.value).find((x) => x !== undefined); if (made) {
+              const invariantFailures = checkChangeSet(made.aggregate);
+              if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
+            } }
+            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['Integrating'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['Integrating'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:confirmIntegration:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 203 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 203 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2832,10 +3392,10 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('PublicationIncomplete' in t.result.value && t.result.value['PublicationIncomplete'] !== undefined && ['Publishing'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['PublicationIncomplete'].events, [{ key: 'ChangeManagement.PublicationIncompleteDetected', lower: 1, upper: 1, from: ['Publishing'], to: ['PublicationIncomplete'], id: 'ChangeManagement.ChangeSet:reportIncomplete:emits:ChangeManagement.PublicationIncompleteDetected', source: 'ChangeManagement.PublicationIncompleteDetected', site: { file: 'models/change-management/change-set.dt', line: 162 } }], t.before.state, 'PublicationIncomplete', true, { file: 'models/change-management/change-set.dt', line: 162 });
+            if ('PublicationIncomplete' in t.result.value && t.result.value['PublicationIncomplete'] !== undefined && ['Publishing'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['PublicationIncomplete'].events, [{ key: 'ChangeManagement.PublicationIncompleteDetected', lower: 1, upper: 1, from: ['Publishing'], to: ['PublicationIncomplete'], id: 'ChangeManagement.ChangeSet:reportIncomplete:emits:ChangeManagement.PublicationIncompleteDetected', source: 'ChangeManagement.PublicationIncompleteDetected', site: { file: 'models/change-management/change-set.dt', line: 213 } }], t.before.state, 'PublicationIncomplete', true, { file: 'models/change-management/change-set.dt', line: 213 });
                 violations.push(...eventViolations);
             }
-            if ('PublicationIncomplete' in t.result.value && t.result.value['PublicationIncomplete'] !== undefined && ['PublicationIncomplete'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['PublicationIncomplete'].events, [{ key: 'ChangeManagement.PublicationIncompleteDetected', lower: 1, upper: 1, from: ['PublicationIncomplete'], to: ['PublicationIncomplete'], id: 'ChangeManagement.ChangeSet:reportIncomplete:emits:ChangeManagement.PublicationIncompleteDetected', source: 'ChangeManagement.PublicationIncompleteDetected', site: { file: 'models/change-management/change-set.dt', line: 162 } }], t.before.state, 'PublicationIncomplete', true, { file: 'models/change-management/change-set.dt', line: 162 });
+            if ('PublicationIncomplete' in t.result.value && t.result.value['PublicationIncomplete'] !== undefined && ['PublicationIncomplete'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['PublicationIncomplete'].events, [{ key: 'ChangeManagement.PublicationIncompleteDetected', lower: 1, upper: 1, from: ['PublicationIncomplete'], to: ['PublicationIncomplete'], id: 'ChangeManagement.ChangeSet:reportIncomplete:emits:ChangeManagement.PublicationIncompleteDetected', source: 'ChangeManagement.PublicationIncompleteDetected', site: { file: 'models/change-management/change-set.dt', line: 213 } }], t.before.state, 'PublicationIncomplete', true, { file: 'models/change-management/change-set.dt', line: 213 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2850,14 +3410,20 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
             if (t.before.state === 'PublicationIncomplete') { const postcondition = checkRequireRecoveryChangeSetEnsures(t.before, t.params, t.result.value);
               if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
             }
+            if (t.before.state === 'Integrating') { const postcondition = checkRequireRecoveryChangeSetEnsures(t.before, t.params, t.result.value);
+              if (postcondition) invalid(postcondition.kind, postcondition.id, 'postcondition holds', postcondition, postcondition.source);
+            }
             { const made = Object.values(t.result.value).find((x) => x !== undefined); if (made) {
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('RecoveryRequired' in t.result.value && t.result.value['RecoveryRequired'] !== undefined && ['Publishing'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['RecoveryRequired'].events, [{ key: 'ChangeManagement.RecoveryRequested', lower: 1, upper: 1, from: ['Publishing'], to: ['RecoveryRequired'], id: 'ChangeManagement.ChangeSet:requireRecovery:emits:ChangeManagement.RecoveryRequested', source: 'ChangeManagement.RecoveryRequested', site: { file: 'models/change-management/change-set.dt', line: 171 } }], t.before.state, 'RecoveryRequired', true, { file: 'models/change-management/change-set.dt', line: 171 });
+            if ('RecoveryRequired' in t.result.value && t.result.value['RecoveryRequired'] !== undefined && ['Publishing'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['RecoveryRequired'].events, [{ key: 'ChangeManagement.RecoveryRequested', lower: 1, upper: 1, from: ['Publishing'], to: ['RecoveryRequired'], id: 'ChangeManagement.ChangeSet:requireRecovery:emits:ChangeManagement.RecoveryRequested', source: 'ChangeManagement.RecoveryRequested', site: { file: 'models/change-management/change-set.dt', line: 222 } }], t.before.state, 'RecoveryRequired', true, { file: 'models/change-management/change-set.dt', line: 222 });
                 violations.push(...eventViolations);
             }
-            if ('RecoveryRequired' in t.result.value && t.result.value['RecoveryRequired'] !== undefined && ['PublicationIncomplete'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['RecoveryRequired'].events, [{ key: 'ChangeManagement.RecoveryRequested', lower: 1, upper: 1, from: ['PublicationIncomplete'], to: ['RecoveryRequired'], id: 'ChangeManagement.ChangeSet:requireRecovery:emits:ChangeManagement.RecoveryRequested', source: 'ChangeManagement.RecoveryRequested', site: { file: 'models/change-management/change-set.dt', line: 171 } }], t.before.state, 'RecoveryRequired', true, { file: 'models/change-management/change-set.dt', line: 171 });
+            if ('RecoveryRequired' in t.result.value && t.result.value['RecoveryRequired'] !== undefined && ['PublicationIncomplete'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['RecoveryRequired'].events, [{ key: 'ChangeManagement.RecoveryRequested', lower: 1, upper: 1, from: ['PublicationIncomplete'], to: ['RecoveryRequired'], id: 'ChangeManagement.ChangeSet:requireRecovery:emits:ChangeManagement.RecoveryRequested', source: 'ChangeManagement.RecoveryRequested', site: { file: 'models/change-management/change-set.dt', line: 222 } }], t.before.state, 'RecoveryRequired', true, { file: 'models/change-management/change-set.dt', line: 222 });
+                violations.push(...eventViolations);
+            }
+            if ('RecoveryRequired' in t.result.value && t.result.value['RecoveryRequired'] !== undefined && ['Integrating'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['RecoveryRequired'].events, [{ key: 'ChangeManagement.RecoveryRequested', lower: 1, upper: 1, from: ['Integrating'], to: ['RecoveryRequired'], id: 'ChangeManagement.ChangeSet:requireRecovery:emits:ChangeManagement.RecoveryRequested', source: 'ChangeManagement.RecoveryRequested', site: { file: 'models/change-management/change-set.dt', line: 222 } }], t.before.state, 'RecoveryRequired', true, { file: 'models/change-management/change-set.dt', line: 222 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2880,7 +3446,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['RecoveryRequired'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['RecoveryRequired'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:recover:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 177 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 177 });
+            if ('Committed' in t.result.value && t.result.value['Committed'] !== undefined && ['RecoveryRequired'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Committed'].events, [{ key: 'ChangeManagement.ChangeSetCommitted', lower: 1, upper: 1, from: ['RecoveryRequired'], to: ['Committed'], id: 'ChangeManagement.ChangeSet:recover:emits:ChangeManagement.ChangeSetCommitted', source: 'ChangeManagement.ChangeSetCommitted', site: { file: 'models/change-management/change-set.dt', line: 228 } }], t.before.state, 'Committed', true, { file: 'models/change-management/change-set.dt', line: 228 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2896,7 +3462,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['RecoveryRequired'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.PublicationAbandoned', lower: 1, upper: 1, from: ['RecoveryRequired'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:abandon:emits:ChangeManagement.PublicationAbandoned', source: 'ChangeManagement.PublicationAbandoned', site: { file: 'models/change-management/change-set.dt', line: 183 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 183 });
+            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['RecoveryRequired'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.PublicationAbandoned', lower: 1, upper: 1, from: ['RecoveryRequired'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:abandon:emits:ChangeManagement.PublicationAbandoned', source: 'ChangeManagement.PublicationAbandoned', site: { file: 'models/change-management/change-set.dt', line: 234 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 234 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2915,10 +3481,10 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Stale' in t.result.value && t.result.value['Stale'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Stale'].events, [{ key: 'ChangeManagement.ChangeSetStaled', lower: 1, upper: 1, from: ['Evaluated'], to: ['Stale'], id: 'ChangeManagement.ChangeSet:markStale:emits:ChangeManagement.ChangeSetStaled', source: 'ChangeManagement.ChangeSetStaled', site: { file: 'models/change-management/change-set.dt', line: 188 } }], t.before.state, 'Stale', true, { file: 'models/change-management/change-set.dt', line: 188 });
+            if ('Stale' in t.result.value && t.result.value['Stale'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Stale'].events, [{ key: 'ChangeManagement.ChangeSetStaled', lower: 1, upper: 1, from: ['Evaluated'], to: ['Stale'], id: 'ChangeManagement.ChangeSet:markStale:emits:ChangeManagement.ChangeSetStaled', source: 'ChangeManagement.ChangeSetStaled', site: { file: 'models/change-management/change-set.dt', line: 239 } }], t.before.state, 'Stale', true, { file: 'models/change-management/change-set.dt', line: 239 });
                 violations.push(...eventViolations);
             }
-            if ('Stale' in t.result.value && t.result.value['Stale'] !== undefined && ['Authorized'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Stale'].events, [{ key: 'ChangeManagement.ChangeSetStaled', lower: 1, upper: 1, from: ['Authorized'], to: ['Stale'], id: 'ChangeManagement.ChangeSet:markStale:emits:ChangeManagement.ChangeSetStaled', source: 'ChangeManagement.ChangeSetStaled', site: { file: 'models/change-management/change-set.dt', line: 188 } }], t.before.state, 'Stale', true, { file: 'models/change-management/change-set.dt', line: 188 });
+            if ('Stale' in t.result.value && t.result.value['Stale'] !== undefined && ['Authorized'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Stale'].events, [{ key: 'ChangeManagement.ChangeSetStaled', lower: 1, upper: 1, from: ['Authorized'], to: ['Stale'], id: 'ChangeManagement.ChangeSet:markStale:emits:ChangeManagement.ChangeSetStaled', source: 'ChangeManagement.ChangeSetStaled', site: { file: 'models/change-management/change-set.dt', line: 239 } }], t.before.state, 'Stale', true, { file: 'models/change-management/change-set.dt', line: 239 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2941,7 +3507,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Rejected' in t.result.value && t.result.value['Rejected'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Rejected'].events, [{ key: 'ChangeManagement.ChangeSetRejected', lower: 1, upper: 1, from: ['Evaluated'], to: ['Rejected'], id: 'ChangeManagement.ChangeSet:reject:emits:ChangeManagement.ChangeSetRejected', source: 'ChangeManagement.ChangeSetRejected', site: { file: 'models/change-management/change-set.dt', line: 192 } }], t.before.state, 'Rejected', true, { file: 'models/change-management/change-set.dt', line: 192 });
+            if ('Rejected' in t.result.value && t.result.value['Rejected'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Rejected'].events, [{ key: 'ChangeManagement.ChangeSetRejected', lower: 1, upper: 1, from: ['Evaluated'], to: ['Rejected'], id: 'ChangeManagement.ChangeSet:reject:emits:ChangeManagement.ChangeSetRejected', source: 'ChangeManagement.ChangeSetRejected', site: { file: 'models/change-management/change-set.dt', line: 243 } }], t.before.state, 'Rejected', true, { file: 'models/change-management/change-set.dt', line: 243 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2966,16 +3532,16 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
               const invariantFailures = checkChangeSet(made.aggregate);
               if (invariantFailures.length) for (const id of invariantFailures) invalid('invariant', 'ChangeManagement.ChangeSet:invariant:' + id, 'invariant holds', id, invariantSources[id] ?? id);
             } }
-            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['Draft'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.ChangeSetCancelled', lower: 1, upper: 1, from: ['Draft'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:cancel:emits:ChangeManagement.ChangeSetCancelled', source: 'ChangeManagement.ChangeSetCancelled', site: { file: 'models/change-management/change-set.dt', line: 198 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 198 });
+            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['Draft'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.ChangeSetCancelled', lower: 1, upper: 1, from: ['Draft'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:cancel:emits:ChangeManagement.ChangeSetCancelled', source: 'ChangeManagement.ChangeSetCancelled', site: { file: 'models/change-management/change-set.dt', line: 249 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 249 });
                 violations.push(...eventViolations);
             }
-            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.ChangeSetCancelled', lower: 1, upper: 1, from: ['Evaluated'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:cancel:emits:ChangeManagement.ChangeSetCancelled', source: 'ChangeManagement.ChangeSetCancelled', site: { file: 'models/change-management/change-set.dt', line: 198 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 198 });
+            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['Evaluated'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.ChangeSetCancelled', lower: 1, upper: 1, from: ['Evaluated'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:cancel:emits:ChangeManagement.ChangeSetCancelled', source: 'ChangeManagement.ChangeSetCancelled', site: { file: 'models/change-management/change-set.dt', line: 249 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 249 });
                 violations.push(...eventViolations);
             }
-            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['Stale'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.ChangeSetCancelled', lower: 1, upper: 1, from: ['Stale'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:cancel:emits:ChangeManagement.ChangeSetCancelled', source: 'ChangeManagement.ChangeSetCancelled', site: { file: 'models/change-management/change-set.dt', line: 198 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 198 });
+            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['Stale'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.ChangeSetCancelled', lower: 1, upper: 1, from: ['Stale'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:cancel:emits:ChangeManagement.ChangeSetCancelled', source: 'ChangeManagement.ChangeSetCancelled', site: { file: 'models/change-management/change-set.dt', line: 249 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 249 });
                 violations.push(...eventViolations);
             }
-            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['Authorized'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.ChangeSetCancelled', lower: 1, upper: 1, from: ['Authorized'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:cancel:emits:ChangeManagement.ChangeSetCancelled', source: 'ChangeManagement.ChangeSetCancelled', site: { file: 'models/change-management/change-set.dt', line: 198 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 198 });
+            if ('Cancelled' in t.result.value && t.result.value['Cancelled'] !== undefined && ['Authorized'].includes(t.before.state)) { const eventViolations = eventContractViolations(t.result.value['Cancelled'].events, [{ key: 'ChangeManagement.ChangeSetCancelled', lower: 1, upper: 1, from: ['Authorized'], to: ['Cancelled'], id: 'ChangeManagement.ChangeSet:cancel:emits:ChangeManagement.ChangeSetCancelled', source: 'ChangeManagement.ChangeSetCancelled', site: { file: 'models/change-management/change-set.dt', line: 249 } }], t.before.state, 'Cancelled', true, { file: 'models/change-management/change-set.dt', line: 249 });
                 violations.push(...eventViolations);
             }
             return result();
@@ -2986,7 +3552,7 @@ export function validateChangeSetTransition(t: ChangeSetTransition, _checks?: Re
 
 /**
  * 提案
- * @see models/change-management/change-set.dt:203
+ * @see models/change-management/change-set.dt:254
  */
 export interface ChangeSetProposed {
     readonly type: 'ChangeManagement.ChangeSetProposed';
@@ -2998,7 +3564,7 @@ export interface ChangeSetProposed {
 
 /**
  * 評価
- * @see models/change-management/change-set.dt:207
+ * @see models/change-management/change-set.dt:258
  */
 export interface ChangeSetEvaluated {
     readonly type: 'ChangeManagement.ChangeSetEvaluated';
@@ -3010,7 +3576,7 @@ export interface ChangeSetEvaluated {
 
 /**
  * 承認記録
- * @see models/change-management/change-set.dt:211
+ * @see models/change-management/change-set.dt:262
  */
 export interface ApprovalRecorded {
     readonly type: 'ChangeManagement.ApprovalRecorded';
@@ -3022,7 +3588,7 @@ export interface ApprovalRecorded {
 
 /**
  * 承認取消
- * @see models/change-management/change-set.dt:215
+ * @see models/change-management/change-set.dt:266
  */
 export interface ApprovalWithdrawn {
     readonly type: 'ChangeManagement.ApprovalWithdrawn';
@@ -3034,7 +3600,7 @@ export interface ApprovalWithdrawn {
 
 /**
  * 証跡記録
- * @see models/change-management/change-set.dt:219
+ * @see models/change-management/change-set.dt:270
  */
 export interface EvidenceRecorded {
     readonly type: 'ChangeManagement.EvidenceRecorded';
@@ -3046,7 +3612,7 @@ export interface EvidenceRecorded {
 
 /**
  * 確定許可
- * @see models/change-management/change-set.dt:223
+ * @see models/change-management/change-set.dt:274
  */
 export interface ChangeSetAuthorized {
     readonly type: 'ChangeManagement.ChangeSetAuthorized';
@@ -3058,7 +3624,7 @@ export interface ChangeSetAuthorized {
 
 /**
  * 確定
- * @see models/change-management/change-set.dt:227
+ * @see models/change-management/change-set.dt:278
  */
 export interface ChangeSetCommitted {
     readonly type: 'ChangeManagement.ChangeSetCommitted';
@@ -3070,7 +3636,7 @@ export interface ChangeSetCommitted {
 
 /**
  * 反映開始
- * @see models/change-management/change-set.dt:231
+ * @see models/change-management/change-set.dt:282
  */
 export interface PublicationStarted {
     readonly type: 'ChangeManagement.PublicationStarted';
@@ -3079,8 +3645,30 @@ export interface PublicationStarted {
 }
 
 /**
+ * 統合検証待ち
+ * @see models/change-management/change-set.dt:285
+ */
+export interface IntegrationAwaited {
+    readonly type: 'ChangeManagement.IntegrationAwaited';
+    /** ChangeSet ID */
+    readonly changeSetId: ChangeSetId;
+}
+
+/**
+ * 統合検証証跡記録
+ * @see models/change-management/change-set.dt:288
+ */
+export interface IntegrationEvidenceRecorded {
+    readonly type: 'ChangeManagement.IntegrationEvidenceRecorded';
+    /** ChangeSet ID */
+    readonly changeSetId: ChangeSetId;
+    /** 記録された証跡 */
+    readonly submitted: IntegrationEvidence;
+}
+
+/**
  * 反映未完了
- * @see models/change-management/change-set.dt:234
+ * @see models/change-management/change-set.dt:292
  */
 export interface PublicationIncompleteDetected {
     readonly type: 'ChangeManagement.PublicationIncompleteDetected';
@@ -3090,7 +3678,7 @@ export interface PublicationIncompleteDetected {
 
 /**
  * 回復要求
- * @see models/change-management/change-set.dt:237
+ * @see models/change-management/change-set.dt:295
  */
 export interface RecoveryRequested {
     readonly type: 'ChangeManagement.RecoveryRequested';
@@ -3101,7 +3689,7 @@ export interface RecoveryRequested {
 
 /**
  * 陳腐化
- * @see models/change-management/change-set.dt:241
+ * @see models/change-management/change-set.dt:299
  */
 export interface ChangeSetStaled {
     readonly type: 'ChangeManagement.ChangeSetStaled';
@@ -3111,7 +3699,7 @@ export interface ChangeSetStaled {
 
 /**
  * 却下
- * @see models/change-management/change-set.dt:244
+ * @see models/change-management/change-set.dt:302
  */
 export interface ChangeSetRejected {
     readonly type: 'ChangeManagement.ChangeSetRejected';
@@ -3123,7 +3711,7 @@ export interface ChangeSetRejected {
 
 /**
  * 取消
- * @see models/change-management/change-set.dt:248
+ * @see models/change-management/change-set.dt:306
  */
 export interface ChangeSetCancelled {
     readonly type: 'ChangeManagement.ChangeSetCancelled';
@@ -3133,7 +3721,7 @@ export interface ChangeSetCancelled {
 
 /**
  * 反映放棄
- * @see models/change-management/change-set.dt:251
+ * @see models/change-management/change-set.dt:309
  */
 export interface PublicationAbandoned {
     readonly type: 'ChangeManagement.PublicationAbandoned';
@@ -3142,69 +3730,84 @@ export interface PublicationAbandoned {
     readonly reason: string;
 }
 
-/** @see models/change-management/change-set.dt:256 */
+/** @see models/change-management/change-set.dt:314 */
 export interface InvalidEvaluation {
     readonly type: 'ChangeManagement.InvalidEvaluation';
 }
 
-/** @see models/change-management/change-set.dt:257 */
+/** @see models/change-management/change-set.dt:315 */
 export interface SelfApproval {
     readonly type: 'ChangeManagement.SelfApproval';
 }
 
-/** @see models/change-management/change-set.dt:258 */
+/** @see models/change-management/change-set.dt:316 */
 export interface NoApproval {
     readonly type: 'ChangeManagement.NoApproval';
 }
 
-/** @see models/change-management/change-set.dt:259 */
+/** @see models/change-management/change-set.dt:317 */
 export interface SelfVerification {
     readonly type: 'ChangeManagement.SelfVerification';
 }
 
-/** @see models/change-management/change-set.dt:260 */
+/** @see models/change-management/change-set.dt:318 */
 export interface SelfRejection {
     readonly type: 'ChangeManagement.SelfRejection';
 }
 
-/** @see models/change-management/change-set.dt:261 */
+/** @see models/change-management/change-set.dt:319 */
 export interface FingerprintMismatch {
     readonly type: 'ChangeManagement.FingerprintMismatch';
 }
 
-/** @see models/change-management/change-set.dt:262 */
+/** @see models/change-management/change-set.dt:320 */
 export interface StaleEvaluation {
     readonly type: 'ChangeManagement.StaleEvaluation';
 }
 
-/** @see models/change-management/change-set.dt:263 */
+/** @see models/change-management/change-set.dt:321 */
 export interface Blocked {
     readonly type: 'ChangeManagement.Blocked';
 }
 
-/** @see models/change-management/change-set.dt:264 */
+/** @see models/change-management/change-set.dt:322 */
 export interface ObligationsUnmet {
     readonly type: 'ChangeManagement.ObligationsUnmet';
 }
 
-/** @see models/change-management/change-set.dt:265 */
+/** @see models/change-management/change-set.dt:323 */
 export interface PublicationRequired {
     readonly type: 'ChangeManagement.PublicationRequired';
 }
 
-/** @see models/change-management/change-set.dt:266 */
+/** @see models/change-management/change-set.dt:324 */
 export interface NothingToPublish {
     readonly type: 'ChangeManagement.NothingToPublish';
 }
 
-/** @see models/change-management/change-set.dt:267 */
+/** @see models/change-management/change-set.dt:325 */
 export interface PublicationMismatch {
     readonly type: 'ChangeManagement.PublicationMismatch';
 }
 
-/** @see models/change-management/change-set.dt:268 */
+/** @see models/change-management/change-set.dt:326 */
 export interface PublicationComplete {
     readonly type: 'ChangeManagement.PublicationComplete';
+}
+
+/** @see models/change-management/change-set.dt:327 */
+export interface IntegrationUnverified {
+    readonly type: 'ChangeManagement.IntegrationUnverified';
+}
+
+/** @see models/change-management/change-set.dt:328 */
+export interface NoIntegrationNeeded {
+    readonly type: 'ChangeManagement.NoIntegrationNeeded';
+}
+
+/** @see models/change-management/change-set.dt:329 */
+export interface NotCombinedRevision {
+    readonly type: 'ChangeManagement.NotCombinedRevision';
 }
 
 /**
@@ -3527,6 +4130,8 @@ export interface Observation {
     readonly target: string;
     /** 観測 Revision */
     readonly observed?: Revision;
+    /** 統合 Revision — 基準が動いた後に候補がマージされたコミット。中身が検証した候補と異なるので、ここでも検証が要る。 */
+    readonly combined?: Revision;
 }
 
 /**
@@ -3535,14 +4140,39 @@ export interface Observation {
  */
 export function equalObservation(a: Observation, b: Observation): boolean {
     if (a === b) return true;
-    return a.target === b.target && sameOptional(a.observed, b.observed, ($10: Revision, $11: Revision) => $10 === $11);
+    return a.target === b.target && sameOptional(a.observed, b.observed, ($10: Revision, $11: Revision) => $10 === $11) && sameOptional(a.combined, b.combined, ($12: Revision, $13: Revision) => $12 === $13);
+}
+
+/**
+ * 統合検証証跡
+ * 統合 Revision（マージ結果）で信頼された検証者が実行した検証の結果。
+ * @see models/change-management/context.dt:69
+ */
+export interface IntegrationEvidence {
+    /** 検証者 */
+    readonly verifier: PrincipalId;
+    /** 検証名 */
+    readonly check: CheckName;
+    /** 統合 Revision */
+    readonly revision: Revision;
+    /** 合格 */
+    readonly passed: boolean;
+}
+
+/**
+ * Whether two IntegrationEvidence values are equal: by all their fields (ADR 0016).
+ * @see models/change-management/context.dt:69
+ */
+export function equalIntegrationEvidence(a: IntegrationEvidence, b: IntegrationEvidence): boolean {
+    if (a === b) return true;
+    return a.verifier === b.verifier && a.check === b.check && a.revision === b.revision && a.passed === b.passed;
 }
 
 
 /**
  * 承認が義務を充足するか。提案者自身・別の評価への承認・人が必要な義務へのAI承認は充足しない。
  * @returns a.role == role && a.approver != proposer && a.fingerprint == fp && (!humanOnly || a.approverKind == PrincipalKind.Human)
- * @see models/change-management/context.dt:67
+ * @see models/change-management/context.dt:77
  */
 export function approvalSatisfies(a: Approval, role: Role, humanOnly: boolean, proposer: PrincipalId, fp: Fingerprint): boolean {
     return ((((a.role === role) && !(a.approver === proposer)) && (a.fingerprint === fp)) && (!(humanOnly) || (a.approverKind === 'Human')));
@@ -3550,7 +4180,7 @@ export function approvalSatisfies(a: Approval, role: Role, humanOnly: boolean, p
 
 /**
  * @returns e.check == check && e.passed && e.verifier != proposer && e.fingerprint == fp
- * @see models/change-management/context.dt:71
+ * @see models/change-management/context.dt:81
  */
 export function evidenceSatisfies(e: Evidence, check: CheckName, proposer: PrincipalId, fp: Fingerprint): boolean {
     return ((((e.check === check) && e.passed) && !(e.verifier === proposer)) && (e.fingerprint === fp));
@@ -3558,7 +4188,7 @@ export function evidenceSatisfies(e: Evidence, check: CheckName, proposer: Princ
 
 /**
  * @returns match (o) { ApprovalNeeded { role, humanOnly } => approvals.some(a => approvalSatisfies(a, role, humanOnly, proposer, fp)), VerificationNeeded { check } => evidence.some(e => evidenceSatisfies(e, check, proposer, fp)), }
- * @see models/change-management/context.dt:75
+ * @see models/change-management/context.dt:85
  */
 export function satisfied(o: Obligation, approvals: readonly Approval[], evidence: readonly Evidence[], proposer: PrincipalId, fp: Fingerprint): boolean {
     return (o.kind === 'ApprovalNeeded' ? approvals.some((a) => approvalSatisfies(a, o.role, o.humanOnly, proposer, fp)) : evidence.some((e) => evidenceSatisfies(e, o.check, proposer, fp)));
@@ -3566,7 +4196,7 @@ export function satisfied(o: Obligation, approvals: readonly Approval[], evidenc
 
 /**
  * @returns os.every(o => satisfied(o, approvals, evidence, proposer, fp))
- * @see models/change-management/context.dt:79
+ * @see models/change-management/context.dt:89
  */
 export function allSatisfied(os: readonly Obligation[], approvals: readonly Approval[], evidence: readonly Evidence[], proposer: PrincipalId, fp: Fingerprint): boolean {
     return os.every((o) => satisfied(o, approvals, evidence, proposer, fp));
@@ -3575,13 +4205,38 @@ export function allSatisfied(os: readonly Obligation[], approvals: readonly Appr
 /**
  * 各反映先が期待 Revision で観測された。
  * @returns targets.every(t => observations.some(o => o.target == t.target && o.observed != null && o.observed == t.expected))
- * @see models/change-management/context.dt:84
+ * @see models/change-management/context.dt:94
  */
 export function allPublished(targets: readonly PublicationTarget[], observations: readonly Observation[]): boolean {
     return targets.every((t) => observations.some((o) => ((o.target === t.target) && (o.observed !== undefined)) && (o.observed === t.expected)));
 }
+
+/**
+ * @returns ies.some(e => e.check == check && revision != null && e.revision == revision && e.passed && e.verifier != proposer)
+ * @see models/change-management/context.dt:98
+ */
+export function integrationCheckPassed(ies: readonly IntegrationEvidence[], check: CheckName, revision: Revision | undefined, proposer: PrincipalId): boolean {
+    return ies.some((e) => ((((e.check === check) && (revision !== undefined)) && (e.revision === revision)) && e.passed) && !(e.verifier === proposer));
+}
+
+/**
+ * @returns match (o) { ApprovalNeeded { role } => true, VerificationNeeded { check } => integrationCheckPassed(ies, check, revision, proposer), }
+ * @see models/change-management/context.dt:102
+ */
+export function integrationObligationMet(o: Obligation, revision: Revision | undefined, ies: readonly IntegrationEvidence[], proposer: PrincipalId): boolean {
+    return (o.kind === 'ApprovalNeeded' ? true : integrationCheckPassed(ies, o.check, revision, proposer));
+}
+
+/**
+ * マージ結果で反映された各反映先について、全検証義務がマージ結果でも合格している（承認は内容に対するもので、やり直さない）。
+ * @returns observations.every(o => o.combined == null || os.every(ob => integrationObligationMet(ob, o.combined, ies, proposer)))
+ * @see models/change-management/context.dt:107
+ */
+export function integrated(os: readonly Obligation[], observations: readonly Observation[], ies: readonly IntegrationEvidence[], proposer: PrincipalId): boolean {
+    return observations.every((o) => !(o.combined !== undefined) || os.every((ob) => integrationObligationMet(ob, o.combined, ies, proposer)));
+}
 /** Events of ChangeManagement. */
-export type DomainEvent = ChangeSetProposed | ChangeSetEvaluated | ApprovalRecorded | ApprovalWithdrawn | EvidenceRecorded | ChangeSetAuthorized | ChangeSetCommitted | PublicationStarted | PublicationIncompleteDetected | RecoveryRequested | ChangeSetStaled | ChangeSetRejected | ChangeSetCancelled | PublicationAbandoned;
+export type DomainEvent = ChangeSetProposed | ChangeSetEvaluated | ApprovalRecorded | ApprovalWithdrawn | EvidenceRecorded | ChangeSetAuthorized | ChangeSetCommitted | PublicationStarted | IntegrationAwaited | IntegrationEvidenceRecorded | PublicationIncompleteDetected | RecoveryRequested | ChangeSetStaled | ChangeSetRejected | ChangeSetCancelled | PublicationAbandoned;
 
 /** Aggregates of ChangeManagement. */
 export type Aggregate = ChangeSet;
@@ -3597,7 +4252,10 @@ export const commandErrors = {
     'ChangeSet.authorize': ['ChangeManagement.StaleEvaluation', 'ChangeManagement.Blocked', 'ChangeManagement.ObligationsUnmet'],
     'ChangeSet.commit': ['ChangeManagement.PublicationRequired', 'ChangeManagement.StaleEvaluation'],
     'ChangeSet.beginPublication': ['ChangeManagement.NothingToPublish'],
-    'ChangeSet.confirmPublication': ['ChangeManagement.PublicationMismatch', 'ChangeManagement.StaleEvaluation'],
+    'ChangeSet.confirmPublication': ['ChangeManagement.PublicationMismatch', 'ChangeManagement.IntegrationUnverified', 'ChangeManagement.StaleEvaluation'],
+    'ChangeSet.awaitIntegration': ['ChangeManagement.PublicationMismatch', 'ChangeManagement.NoIntegrationNeeded'],
+    'ChangeSet.recordIntegrationEvidence': ['ChangeManagement.SelfVerification', 'ChangeManagement.NotCombinedRevision'],
+    'ChangeSet.confirmIntegration': ['ChangeManagement.IntegrationUnverified', 'ChangeManagement.StaleEvaluation'],
     'ChangeSet.reportIncomplete': ['ChangeManagement.PublicationComplete'],
     'ChangeSet.requireRecovery': [],
     'ChangeSet.recover': ['ChangeManagement.PublicationMismatch'],
@@ -3619,6 +4277,9 @@ export const commandRuleRefusals = {
     'ChangeSet.commit': [],
     'ChangeSet.beginPublication': [],
     'ChangeSet.confirmPublication': [],
+    'ChangeSet.awaitIntegration': [],
+    'ChangeSet.recordIntegrationEvidence': [],
+    'ChangeSet.confirmIntegration': [],
     'ChangeSet.reportIncomplete': [],
     'ChangeSet.requireRecovery': [],
     'ChangeSet.recover': [],

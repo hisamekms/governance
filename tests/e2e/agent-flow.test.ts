@@ -151,6 +151,7 @@ describe('agent workflow over MCP and HTTP', () => {
     // The proposer can neither approve nor verify its own change.
     expect((await a.call('approve_change', { changeSetId: id, fingerprint, role: 'reviewer' })).value.error).toBe('forbidden');
     expect((await a.call('submit_evidence', { changeSetId: id, fingerprint, check: 'build', passed: true, detail: 'trust me' })).value.error).toBe('forbidden');
+    expect((await a.call('submit_integration_evidence', { changeSetId: id, revision: 'a'.repeat(40), check: 'build', passed: true, detail: 'trust me' })).value.error).toBe('forbidden');
     expect((await a.call('authorize_change', { changeSetId: id })).value.error).toBe('conflict');
 
     await json('agent-b', 'POST', `/api/change-sets/${id}/approvals`, { fingerprint, role: 'reviewer' });

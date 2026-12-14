@@ -68,7 +68,7 @@ describe('real adapters', () => {
       'test:create:unknown:Billing:',
     ]);
     expect(a.targets).toEqual([{ target: 'app', expected: c2 }]);
-    expect(await discovery.observe([{ target: 'app', expected: c2, base: c1 }])).toEqual([{ target: 'app', observed: c1, head: c1, via: null }]);
+    expect(await discovery.observe([{ target: 'app', expected: c2, base: c1 }])).toEqual([{ target: 'app', observed: c1, head: c1, via: null, combined: null }]);
 
     const verifier = new DtCheckVerifier(discovery, ['app']);
     expect((await verifier.verify('dt-check', [{ repository: 'app', base: c1, candidate: c2 }])).passed).toBe(true);

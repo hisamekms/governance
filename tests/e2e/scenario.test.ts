@@ -260,7 +260,16 @@ const rev = await mcp('review-agent');
   check('想定外の head は PublicationIncomplete（Committedにしない）', o9.state === 'PublicationIncomplete', o9.state);
   execFileSync('git', ['-C', REPO, '-c', 'user.name=dev', '-c', 'user.email=dev@example.invalid', 'merge', '-q', '--no-edit', 'feat/doc']);
   const o9b = (await dev.call('observe_publication', { changeSetId: cs9 })).v;
-  check('その後マージコミットで取り込めば Committed（via=merge）', o9b.state === 'Committed' && o9b.observations[0].via === 'merge', `${o9b.state} ${JSON.stringify(o9b.observations)}`);
+  const merge9 = git('rev-parse', 'HEAD');
+  check('main が動いた後のマージは証明されるが、マージ結果が未検証なので Integrating', o9b.state === 'Integrating' && o9b.observations[0].via === 'merge' && o9b.observations[0].combined === merge9, `${o9b.state} ${JSON.stringify(o9b.observations)}`);
+  const i9 = (await dev.call('check_completion', { changeSetId: cs9 })).v;
+  note('   integration:', JSON.stringify(i9.integration), i9.next);
+  check('内蔵の dt-check はマージ結果でも自動で実行済み', !e9.obligations.some((o: Json) => o.check === 'dt-check') || !i9.integration[0].unmet.includes('dt-check'));
+  check('エージェントの統合検証証跡は拒否', (await dev.call('submit_integration_evidence', { changeSetId: cs9, revision: merge9, check: 'build', passed: true, detail: 'ok' })).v.error === 'forbidden');
+  check('観測していない revision への統合検証証跡は拒否(409)', (await http('ci', 'POST', `/api/change-sets/${cs9}/integration-evidence`, { revision: h8, check: 'build', passed: true, detail: 'ci' })).status === 409);
+  for (const c of i9.integration[0].unmet) await http('ci', 'POST', `/api/change-sets/${cs9}/integration-evidence`, { revision: merge9, check: c, passed: true, detail: 'ci on merge' });
+  const o9c = (await dev.call('observe_publication', { changeSetId: cs9 })).v;
+  check('マージ結果で検証義務が合格すれば Committed（via=merge）', o9c.state === 'Committed' && o9c.observations[0].via === 'merge', `${o9c.state}`);
 
   section('S9 main が動いた後に squash マージ（内容を証明できない）→ 人間の管理者が回復へ移行し放棄');
   const h10 = git('rev-parse', 'HEAD');
@@ -307,5 +316,5 @@ const rev = await mcp('review-agent');
   check('全操作が認証主体つきで記録', hist.length > 30 && hist.every((h: Json) => h.actor), `${hist.length} 件, actors=${[...new Set(hist.map((h: Json) => h.actor))].join(',')}`);
 
   if (process.env.SCENARIO_VERBOSE) console.log(notes.join('\n'));
-  expect(checks).toBe(51);
+  expect(checks).toBe(55);
 }, 300_000);

@@ -7,6 +7,7 @@ import type {
   CompletionReport,
   EvidenceRequest,
   ExternalCandidate,
+  IntegrationEvidenceRequest,
   Observation,
   ProposeChangeRequest,
   ReviseChangeRequest,
@@ -53,7 +54,11 @@ const branded = <T>(r: { ok: true; value: T } | { ok: false }, what: string): T 
 };
 
 const toModelObservations = (raw: readonly Observation[]) =>
-  raw.map((o) => ({ target: o.target, observed: o.observed === null ? undefined : branded(makeRevision(o.observed), 'revision') }));
+  raw.map((o) => ({
+    target: o.target,
+    observed: o.observed === null ? undefined : branded(makeRevision(o.observed), 'revision'),
+    combined: o.combined ? branded(makeRevision(o.combined), 'revision') : undefined,
+  }));
 
 export class ChangeSetService {
   constructor(private readonly deps: ApplicationDeps) {}
@@ -173,11 +178,64 @@ export class ChangeSetService {
     return this.view(this.recordEvidenceAs(actor, id, req));
   }
 
-  private recordEvidenceAs(actor: Actor, id: string, req: EvidenceRequest): ChangeSetRecord {
+  private requireVerifierOf(actor: Actor, check: string) {
     this.requireRole(actor, ['verifier'], 'submitting evidence');
-    const builtIn = this.deps.verifiers.some((v) => v.principalId === actor.id && v.checks.includes(req.check));
-    if (!builtIn && !this.deps.repo.verifiersFor(req.check).includes(actor.id))
-      throw new GovernanceError('forbidden', `${actor.id} is not assigned to verify ${req.check}; an administrator assigns verifiers out of band (admin verifier-assign)`);
+    const builtIn = this.deps.verifiers.some((v) => v.principalId === actor.id && v.checks.includes(check));
+    if (!builtIn && !this.deps.repo.verifiersFor(check).includes(actor.id))
+      throw new GovernanceError('forbidden', `${actor.id} is not assigned to verify ${check}; an administrator assigns verifiers out of band (admin verifier-assign)`);
+  }
+
+  /**
+   * Evidence that a check passed (or failed) on a merge result Governance observed: only an assigned verifier, only
+   * for a `combined` revision of this change set. The latest run of each check on each revision counts.
+   */
+  recordIntegrationEvidence(actor: Actor, id: string, req: IntegrationEvidenceRequest): ChangeSetView {
+    return this.view(this.recordIntegrationEvidenceAs(actor, id, req));
+  }
+
+  private recordIntegrationEvidenceAs(actor: Actor, id: string, req: IntegrationEvidenceRequest): ChangeSetRecord {
+    this.requireVerifierOf(actor, req.check);
+    const r = this.load(id);
+    const submitted = {
+      verifier: branded(makePrincipalId(actor.id), 'principal'),
+      check: branded(makeCheckName(req.check), 'check'),
+      revision: branded(makeRevision(req.revision), 'revision'),
+      passed: req.passed,
+    };
+    const before = r.aggregate.state === 'Integrating' ? r.aggregate.integrationEvidence : [];
+    const agg = aggregateOf(unwrap(anyState.recordIntegrationEvidence(r.aggregate, { submitted }), 'record integration evidence'));
+    const details = r.integrationEvidenceDetails ?? [];
+    const integrationEvidenceDetails = [
+      ...details.filter((_, i) => before[i]?.check !== req.check || before[i]?.revision !== req.revision),
+      { detail: req.detail, at: this.deps.clock.now() },
+    ];
+    return this.save(r, agg, { integrationEvidenceDetails }, actor, 'integration-evidence', {
+      check: req.check, passed: req.passed, revision: req.revision,
+    });
+  }
+
+  /** Governance's own verifiers check each merge result: the candidates as evaluated, with that target's merge result. */
+  private async runIntegrationVerifiers(record: ChangeSetRecord): Promise<ChangeSetRecord> {
+    let r = record;
+    const a = r.aggregate;
+    if (a.state !== 'Integrating') return r;
+    for (const o of a.observations) {
+      if (!o.combined) continue;
+      const candidates = r.external.map((e) => (e.repository === o.target ? { ...e, candidate: o.combined as string } : e));
+      for (const v of this.deps.verifiers)
+        for (const ob of a.obligations)
+          if (ob.kind === 'VerificationNeeded' && v.checks.includes(ob.check)) {
+            const result = await v.verify(ob.check, candidates);
+            r = this.recordIntegrationEvidenceAs({ id: v.principalId, kind: 'service', roles: ['verifier'] }, a.id, {
+              revision: o.combined, check: ob.check, passed: result.passed, detail: result.detail,
+            });
+          }
+    }
+    return r;
+  }
+
+  private recordEvidenceAs(actor: Actor, id: string, req: EvidenceRequest): ChangeSetRecord {
+    this.requireVerifierOf(actor, req.check);
     const r = this.load(id);
     this.ensureNotOutdated(r);
     const submitted = {
@@ -263,35 +321,54 @@ export class ChangeSetService {
 
   /**
    * Observe the publication targets through the trusted observer (never the caller's report). All at the expected
-   * revision: commit Governance's own items atomically (or require recovery if Governance changed meanwhile). Some
-   * moved but not all: PublicationIncomplete. None moved yet: still Publishing.
+   * revision: commit Governance's own items atomically (or require recovery if Governance changed meanwhile), unless
+   * a target was merged onto a moved base: then wait until the checks pass on that merge result (Integrating).
+   * Some moved but not all: PublicationIncomplete. None moved yet: still Publishing.
    */
   async observePublication(actor: Actor, id: string): Promise<ChangeSetView> {
     this.requireRole(actor, ['agent', 'administrator'], 'observing a publication');
     const r = this.load(id);
     const a = r.aggregate;
+    if (a.state === 'Integrating') {
+      if (!CM.integrated(a.obligations, a.observations, a.integrationEvidence, a.proposer)) return this.view(r);
+      const ws = this.deps.repo.loadWorkspace();
+      return this.commitPublished(actor, r, ws, anyState.confirmIntegration(a, { currentGovernanceRevision: ws.revision }), r.observations ?? []);
+    }
     if (a.state !== 'Publishing' && a.state !== 'PublicationIncomplete')
       throw new GovernanceError('conflict', `nothing is being published in state ${a.state}`);
     const raw = await this.observe(r);
     const observations = toModelObservations(raw);
     if (CM.allPublished(a.targets, observations)) {
-      const ws = this.deps.repo.loadWorkspace();
-      const confirmed = anyState.confirmPublication(a, { observations, currentGovernanceRevision: ws.revision });
-      const candidate = applyItems(ws, r.items, this.deps.validator);
-      if (confirmed.ok && !candidate.problems.length) {
-        const next: ChangeSetRecord = { ...r, aggregate: aggregateOf(confirmed.value), observations: raw, version: r.version + 1, updatedAt: this.deps.clock.now() };
-        this.deps.repo.commitChangeSet(next, r.version, ws.revision, { governance: candidate.governance, definitions: candidate.definitions }, this.commitAudit(actor, r));
-        return this.view(next);
+      if (!CM.integrated(a.obligations, observations, [], a.proposer)) {
+        const agg = aggregateOf(unwrap(anyState.awaitIntegration(a, { observations }), 'await integration'));
+        const note = 'merged onto a moved base: waiting for the verification checks on the merge result';
+        const waiting = await this.runIntegrationVerifiers(this.save(r, agg, { note, observations: raw, integrationEvidenceDetails: [] }, actor, 'await-integration', { observations: raw }));
+        const w = waiting.aggregate;
+        if (w.state !== 'Integrating' || !CM.integrated(w.obligations, w.observations, w.integrationEvidence, w.proposer)) return this.view(waiting);
+        const ws = this.deps.repo.loadWorkspace();
+        return this.commitPublished(actor, waiting, ws, anyState.confirmIntegration(w, { currentGovernanceRevision: ws.revision }), raw);
       }
-      const reason = !confirmed.ok ? `Governance changed since evaluation (${confirmed.error.type})` : `Governance items no longer apply: ${candidate.problems.join('; ')}`;
-      const agg = aggregateOf(unwrap(anyState.requireRecovery(a, { reason }), 'require recovery'));
-      return this.view(this.save(r, agg, { note: reason }, actor, 'require-recovery', { reason, observations: raw }));
+      const ws = this.deps.repo.loadWorkspace();
+      return this.commitPublished(actor, r, ws, anyState.confirmPublication(a, { observations, currentGovernanceRevision: ws.revision }), raw);
     }
     const base = new Map(r.external.map((e) => [e.repository, e.base]));
     const moved = raw.some((o) => o.head !== null && o.head !== base.get(o.target));
     if (!moved && a.state === 'Publishing') return this.view(r);
     const agg = aggregateOf(unwrap(anyState.reportIncomplete(a, { observations }), 'report incomplete'));
     return this.view(this.save(r, agg, { note: 'publication incomplete', observations: raw }, actor, 'publication-incomplete', { observations: raw }));
+  }
+
+  /** Commit Governance's items with a confirmed publication, or take the change set into recovery if that is refused. */
+  private commitPublished(actor: Actor, r: ChangeSetRecord, ws: ReturnType<ApplicationDeps['repo']['loadWorkspace']>, confirmed: ModelResult<object>, raw: readonly Observation[]): ChangeSetView {
+    const candidate = applyItems(ws, r.items, this.deps.validator);
+    if (confirmed.ok && !candidate.problems.length) {
+      const next: ChangeSetRecord = { ...r, aggregate: aggregateOf(confirmed.value), observations: raw, version: r.version + 1, updatedAt: this.deps.clock.now() };
+      this.deps.repo.commitChangeSet(next, r.version, ws.revision, { governance: candidate.governance, definitions: candidate.definitions }, this.commitAudit(actor, r));
+      return this.view(next);
+    }
+    const reason = !confirmed.ok ? `Governance changed since evaluation (${confirmed.error.type})` : `Governance items no longer apply: ${candidate.problems.join('; ')}`;
+    const agg = aggregateOf(unwrap(anyState.requireRecovery(r.aggregate, { reason }), 'require recovery'));
+    return this.view(this.save(r, agg, { note: reason }, actor, 'require-recovery', { reason, observations: raw }));
   }
 
   private observe(r: ChangeSetRecord): Promise<Observation[]> {
@@ -348,14 +425,25 @@ export class ChangeSetService {
     const unmet = (v.evaluation?.obligations ?? []).filter((o) => !o.satisfied);
     const blockers = v.evaluation?.blockers ?? [];
     const canAuthorize = a.state === 'Evaluated' && !stale && !unmet.length && !blockers.length;
+    const checks = 'obligations' in a ? a.obligations.flatMap((o) => (o.kind === 'VerificationNeeded' ? [o.check as string] : [])) : [];
+    const integration = a.state === 'Integrating'
+      ? a.observations.flatMap((o) => (o.combined ? [{
+          target: o.target,
+          revision: o.combined as string,
+          unmet: checks.filter((check) => !a.integrationEvidence.some((e) => e.check === check && e.revision === o.combined && e.passed && e.verifier !== a.proposer)),
+        }] : []))
+      : [];
     const next =
       a.state === 'Draft' || stale ? 'evaluate the change set'
         : a.state === 'Evaluated' ? (blockers.length ? 'resolve the blockers (revise the change set)' : unmet.length ? 'obtain the unmet approvals and evidence' : 'authorize the change set')
           : a.state === 'Authorized' ? 'begin publication of the external targets'
             : a.state === 'Publishing' || a.state === 'PublicationIncomplete' ? 'publish the candidate revisions, then observe the publication'
+              : a.state === 'Integrating' ? (integration.some((i) => i.unmet.length)
+                  ? 'a trusted verifier runs the unmet checks on the merge result (combined revision) and submits integration evidence; then observe the publication'
+                  : 'observe the publication to commit')
               : a.state === 'RecoveryRequired' ? 'a human administrator reconciles and recovers'
                 : 'nothing: the change set is closed';
-    return { changeSetId: id, state: a.state, fingerprint: 'fingerprint' in a ? a.fingerprint : null, canAuthorize, unmet, blockers, stale, next };
+    return { changeSetId: id, state: a.state, fingerprint: 'fingerprint' in a ? a.fingerprint : null, canAuthorize, unmet, blockers, stale, integration, next };
   }
 
   get(id: string): ChangeSetView {
@@ -389,7 +477,11 @@ export class ChangeSetService {
       evaluation,
       approvals: approvals.map((x, i) => ({ approver: x.approver, approverKind: x.approverKind.toLowerCase() as 'human', role: roleFromModel(x.role), fingerprint: x.fingerprint, at: r.approvalTimes[i] ?? '' })),
       evidence: evidence.map((x, i) => ({ verifier: x.verifier, check: x.check, fingerprint: x.fingerprint, passed: x.passed, detail: r.evidenceDetails[i]?.detail ?? '', at: r.evidenceDetails[i]?.at ?? '' })),
-      observations: (r.observations ?? []).map((o) => ({ target: o.target, observed: o.observed, head: o.head ?? o.observed, via: o.via ?? null })),
+      observations: (r.observations ?? []).map((o) => ({ target: o.target, observed: o.observed, head: o.head ?? o.observed, via: o.via ?? null, combined: o.combined ?? null })),
+      integrationEvidence: (a.state === 'Integrating' ? a.integrationEvidence : []).map((x, i) => ({
+        verifier: x.verifier, check: x.check, revision: x.revision, passed: x.passed,
+        detail: r.integrationEvidenceDetails?.[i]?.detail ?? '', at: r.integrationEvidenceDetails?.[i]?.at ?? '',
+      })),
       ...(r.note ? { note: r.note } : {}),
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,

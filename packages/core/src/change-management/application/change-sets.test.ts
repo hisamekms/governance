@@ -314,7 +314,10 @@ describe('publication', () => {
     expect(deps.repo.loadWorkspace().revision).toBe(revision); // nothing in Governance changed
     deps.discovery.heads.set('app', sha('9'));
     deps.discovery.merged.set('app', new Set([sha('b'), sha('c')]));
-    expect((await svc.observePublication(agent, codeOnly2)).state).toBe('Committed'); // no recovery needed
+    deps.discovery.combined.set(sha('c'), sha('9')); // merged onto the moved base: its checks run again there
+    expect((await svc.observePublication(agent, codeOnly2)).state).toBe('Integrating'); // no recovery needed
+    for (const check of ['build', 'unit-tests']) svc.recordIntegrationEvidence(verifier, codeOnly2, { revision: sha('9'), check, passed: true, detail: '' });
+    expect((await svc.observePublication(agent, codeOnly2)).state).toBe('Committed');
     expect(deps.repo.loadWorkspace().revision).toBe(revision);
 
     expect((await svc.authorize(agent, internal)).state).toBe('Committed'); // its evaluation still holds
@@ -345,7 +348,7 @@ describe('publication', () => {
     expect((await svc.recover(admin, id)).state).toBe('Committed');
   });
 
-  test('a publication proven by merge (not the exact head) commits', async () => {
+  test('a merge onto an unchanged base commits: its content is the verified candidate', async () => {
     const id = await authorizedExternal();
     deps.discovery.heads.set('app', sha('c')); // a merge commit, not the candidate itself
     deps.discovery.merged.set('app', new Set([sha('b')]));
@@ -353,6 +356,81 @@ describe('publication', () => {
     const r = await svc.observePublication(agent, id);
     expect(r.state).toBe('Committed');
     expect(r.observations.find((o) => o.target === 'app')).toMatchObject({ observed: sha('b'), head: sha('c'), via: 'merge' });
+  });
+
+  test('a merge onto a moved base commits only after the checks pass on the merge result', async () => {
+    const id = await authorizedExternal();
+    deps.discovery.heads.set('app', sha('c'));
+    deps.discovery.merged.set('app', new Set([sha('b')]));
+    deps.discovery.combined.set(sha('b'), sha('c'));
+    deps.discovery.heads.set('lib', sha('2'));
+    let r = await svc.observePublication(agent, id);
+    expect(r.state).toBe('Integrating');
+    expect(r.observations.find((o) => o.target === 'app')).toMatchObject({ observed: sha('b'), head: sha('c'), via: 'merge', combined: sha('c') });
+    expect(deps.repo.loadWorkspace().definitions.definitions.has('lat.pub')).toBe(false); // nothing committed yet
+    let c = svc.completion(id);
+    expect(c.integration).toEqual([{ target: 'app', revision: sha('c'), unmet: ['build', 'unit-tests'] }]);
+    expect(c.next).toMatch(/merge result/);
+
+    expect(() => svc.recordIntegrationEvidence(agent, id, { revision: sha('c'), check: 'build', passed: true, detail: '' })).toThrow(/verifier/);
+    expect(() => svc.recordIntegrationEvidence(verifier, id, { revision: sha('d'), check: 'build', passed: true, detail: '' })).toThrow(/NotCombinedRevision/);
+    svc.recordIntegrationEvidence(verifier, id, { revision: sha('c'), check: 'build', passed: true, detail: '' });
+    svc.recordIntegrationEvidence(verifier, id, { revision: sha('c'), check: 'unit-tests', passed: false, detail: 'broken by the merge' });
+    expect((await svc.observePublication(agent, id)).state).toBe('Integrating'); // a failed check holds the commit
+    expect(svc.completion(id).integration).toEqual([{ target: 'app', revision: sha('c'), unmet: ['unit-tests'] }]);
+    r = svc.recordIntegrationEvidence(verifier, id, { revision: sha('c'), check: 'unit-tests', passed: true, detail: 'rerun' });
+    expect(r.integrationEvidence.map((e) => [e.check, e.passed])).toEqual([['build', true], ['unit-tests', true]]);
+    r = await svc.observePublication(agent, id);
+    expect(r.state).toBe('Committed');
+    expect(deps.repo.loadWorkspace().definitions.definitions.has('lat.pub')).toBe(true);
+    c = svc.completion(id);
+    expect(c.integration).toEqual([]);
+  });
+
+  test("Governance's own verifiers check the merge result by themselves; with nothing else to wait for, it commits at once", async () => {
+    const calls: string[][] = [];
+    const svcWithBuiltIn = new ChangeSetService({ ...deps, verifiers: [{
+      principalId: 'system.checks', checks: ['build', 'unit-tests'],
+      verify: async (_check, candidates) => (calls.push(candidates.map((c) => `${c.repository}@${c.candidate[0]}`)), { passed: true, detail: 'built-in' }),
+    }] });
+    svc = svcWithBuiltIn;
+    const id = await authorizedExternal();
+    calls.length = 0;
+    deps.discovery.heads.set('app', sha('c'));
+    deps.discovery.merged.set('app', new Set([sha('b')]));
+    deps.discovery.combined.set(sha('b'), sha('c'));
+    deps.discovery.heads.set('lib', sha('2'));
+    const r = await svc.observePublication(agent, id);
+    expect(r.state).toBe('Committed');
+    // Each check ran on the candidates as evaluated, with app's candidate replaced by its merge result.
+    expect(calls).toEqual([['app@c', 'lib@2'], ['app@c', 'lib@2']]);
+    expect(deps.repo.history({ changeSetId: id }).filter((e) => e.action === 'integration-evidence').map((e) => e.actor)).toEqual(['system.checks', 'system.checks']);
+  });
+
+  test('a merge result that fails its checks goes to a human administrator, not to Committed', async () => {
+    const id = await authorizedExternal();
+    deps.discovery.heads.set('app', sha('c'));
+    deps.discovery.merged.set('app', new Set([sha('b')]));
+    deps.discovery.combined.set(sha('b'), sha('c'));
+    deps.discovery.heads.set('lib', sha('2'));
+    await svc.observePublication(agent, id);
+    svc.recordIntegrationEvidence(verifier, id, { revision: sha('c'), check: 'build', passed: false, detail: '' });
+    expect(() => svc.requireRecovery(agent, id, 'main is broken')).toThrow(/human administrator/);
+    expect(svc.requireRecovery(admin, id, 'main is broken by the merge').state).toBe('RecoveryRequired');
+    expect(svc.abandon(admin, id, 'fix main in a new change set').state).toBe('Cancelled');
+    expect(deps.repo.loadWorkspace().definitions.definitions.has('lat.pub')).toBe(false);
+  });
+
+  test('if Governance changed while waiting for the merge result, the commit requires recovery', async () => {
+    const id = await authorizedExternal();
+    deps.discovery.heads.set('app', sha('c'));
+    deps.discovery.merged.set('app', new Set([sha('b')]));
+    deps.discovery.combined.set(sha('b'), sha('c'));
+    deps.discovery.heads.set('lib', sha('2'));
+    await svc.observePublication(agent, id);
+    for (const check of ['build', 'unit-tests']) svc.recordIntegrationEvidence(verifier, id, { revision: sha('c'), check, passed: true, detail: '' });
+    deps.repo.bumpRevision();
+    expect((await svc.observePublication(agent, id)).state).toBe('RecoveryRequired');
   });
 
   test('an unprovable publication is taken into recovery and abandoned only by a human administrator', async () => {

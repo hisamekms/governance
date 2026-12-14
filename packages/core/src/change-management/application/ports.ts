@@ -56,6 +56,8 @@ export interface ChangeSetRecord {
   readonly approvalTimes: readonly string[];
   readonly evidenceDetails: readonly { readonly detail: string; readonly at: string }[];
   readonly observations?: readonly Observation[];
+  /** Detail and time of each integration evidence, aligned with the aggregate's list (Integrating only). */
+  readonly integrationEvidenceDetails?: readonly { readonly detail: string; readonly at: string }[];
   readonly note?: string;
   readonly version: number;
   readonly createdAt: string;

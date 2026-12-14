@@ -111,12 +111,14 @@ export class FakeDiscovery implements ChangeDiscovery, PublicationObserver {
   }
   /** Candidates the fake repository proves are merged into its head (as the Git observer would by merge or tree). */
   readonly merged = new Map<string, Set<string>>();
+  /** Merge commits of a candidate onto a moved base (their content differs from the candidate's), by candidate. */
+  readonly combined = new Map<string, string>();
   async observe(targets: readonly { target: string; expected: string; base: string | null }[]): Promise<Observation[]> {
     return targets.map(({ target, expected }) => {
       const head = this.heads.get(target) ?? null;
-      if (head === expected) return { target, observed: expected, head, via: 'exact' as const };
-      if (head && this.merged.get(target)?.has(expected)) return { target, observed: expected, head, via: 'merge' as const };
-      return { target, observed: head, head, via: null };
+      if (head === expected) return { target, observed: expected, head, via: 'exact' as const, combined: null };
+      if (head && this.merged.get(target)?.has(expected)) return { target, observed: expected, head, via: 'merge' as const, combined: this.combined.get(expected) ?? null };
+      return { target, observed: head, head, via: null, combined: null };
     });
   }
 }

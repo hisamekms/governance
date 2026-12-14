@@ -4,6 +4,7 @@ import {
   ApproveRequest,
   EffectivePolicyQuery,
   EvidenceRequest,
+  IntegrationEvidenceRequest,
   ProposeChangeRequest,
   RejectRequest,
   ReviseChangeRequest,
@@ -141,6 +142,12 @@ export const TOOLS: readonly ToolDef[] = [
     description: 'Submit a verification result. Only accepted from a trusted verifier principal; an agent token is refused.',
     inputSchema: withId(EvidenceRequest),
     call: (a, api) => api.post(`/api/change-sets/${id(a)}/evidence`, strip(a)),
+  },
+  {
+    name: 'submit_integration_evidence',
+    description: 'Submit a verification result for a merge result (a combined revision a change set in Integrating waits on). Only accepted from a trusted verifier principal.',
+    inputSchema: withId(IntegrationEvidenceRequest),
+    call: (a, api) => api.post(`/api/change-sets/${id(a)}/integration-evidence`, strip(a)),
   },
   {
     name: 'authorize_change',

@@ -51,6 +51,7 @@ MCP を読み込めない環境では `scripts/dogfood/mcp-call.mjs <tool> '<jso
 4. `review-agent`（別のエージェント）: 差分を読み、`approve_change` か `reject_change`。認可前なら `withdraw_approval` で自分の承認を取り消せる。
 5. 人間の承認が必要な義務（Policy 変更、モデルの不変条件の変更など）は管理 UI から管理者が承認する。
 6. `dev-agent`: `authorize_change` → `start_publication` → 監視ブランチを candidate まで進める（fast-forward、マージコミット、squash いずれも可）→ `observe_publication` で Committed。
+   - 監視ブランチが base から動いた後にマージコミットで反映した場合は Integrating になる（マージ結果は未検証のため）。`ci` が同じコマンド `node scripts/dogfood/verify.mjs <cs-id>` でマージ結果を検証して統合検証証跡を記録し、そのあと `dev-agent` がもう一度 `observe_publication` すると Committed。
 7. 監視ブランチを GitHub に push する。
 
 Governance を通さずに監視ブランチを進めた変更は、どの ChangeSet にも属さない。次の ChangeSet の base が合わなくなるため、そこで気付ける。

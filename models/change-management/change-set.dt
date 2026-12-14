@@ -64,6 +64,23 @@ context ChangeManagement {
       invariant notAllPublished "全反映先は揃っていない" { !allPublished(targets, observations) }
     }
 
+    /// 全反映先で反映を確認したが、基準が動いた後にマージされた反映先がある。組み合わせた結果（統合 Revision）は
+    /// 誰も検証していないので、検証義務をそこでも満たすまで確定しない。
+    state Integrating "統合検証待ち" {
+      fingerprint: Fingerprint
+      governanceRevision: Int "評価時の Governance Revision"
+      obligations: Obligation[0..*]
+      targets: PublicationTarget[0..*] "反映先"
+      approvals: Approval[0..*]
+      evidence: Evidence[0..*]
+      observations: Observation[0..*] "観測"
+      integrationEvidence: IntegrationEvidence[0..*] "統合検証証跡"
+      invariant integratingPublished "全反映先は反映済み" { allPublished(targets, observations) }
+      invariant integrationEvidenceForCombined "統合検証証跡は観測した統合 Revision に対するもの" {
+        integrationEvidence.every(e => e.verifier != proposer && observations.some(o => o.combined != null && o.combined == e.revision))
+      }
+    }
+
     /// 外部反映後に Governance 側の確定ができなかった。人による整合回復が必要。
     state RecoveryRequired "回復が必要" {
       fingerprint: Fingerprint
@@ -151,9 +168,43 @@ context ChangeManagement {
       emits PublicationStarted
 
     /// 全反映先が期待 Revision で観測され、Governance 側も評価時の Revision のままなら確定する。
+    /// 基準が動いた後のマージで反映された反映先があれば、ここでは確定せず統合検証を待つ（awaitIntegration）。
     command confirmPublication(observations: Observation[0..*], currentGovernanceRevision: Int) "反映を確認する"
       Publishing | PublicationIncomplete -> Committed
       requires allObserved "全反映先が期待 Revision" { allPublished(targets, observations) } else PublicationMismatch
+      requires noUnverifiedIntegration "検証していない統合 Revision がない" {
+        integrated(obligations, observations, [], proposer)
+      } else IntegrationUnverified
+      requires current "Governance Revision が評価時のまま" {
+        governanceRevision == currentGovernanceRevision
+      } else StaleEvaluation
+      emits ChangeSetCommitted
+
+    command awaitIntegration(observations: Observation[0..*]) "統合検証を待つ"
+      Publishing | PublicationIncomplete -> Integrating
+      requires allObserved "全反映先が期待 Revision" { allPublished(targets, observations) } else PublicationMismatch
+      requires needsIntegration "検証が要る統合 Revision がある" {
+        !integrated(obligations, observations, [], proposer)
+      } else NoIntegrationNeeded
+      changes observations = observations, integrationEvidence = []
+      emits IntegrationAwaited
+
+    /// 同じ統合 Revision・同じ検証項目の証跡は最新の 1 件だけを残す。
+    command recordIntegrationEvidence(submitted: IntegrationEvidence) "統合検証証跡を記録する"
+      Integrating -> Integrating
+      requires notProposer "提案者は証跡を発行できない" { submitted.verifier != proposer } else SelfVerification
+      requires forCombined "観測した統合 Revision への証跡" {
+        observations.some(o => o.combined != null && o.combined == submitted.revision)
+      } else NotCombinedRevision
+      changes integrationEvidence = [... before.integrationEvidence.filter(e => e.check != submitted.check || e.revision != submitted.revision), submitted]
+      emits IntegrationEvidenceRecorded
+
+    /// 全統合 Revision で全検証義務が合格し、Governance 側も評価時の Revision のままなら確定する。
+    command confirmIntegration(currentGovernanceRevision: Int) "統合を確認する"
+      Integrating -> Committed
+      requires integrationVerified "全統合 Revision で検証義務が合格" {
+        integrated(obligations, observations, integrationEvidence, proposer)
+      } else IntegrationUnverified
       requires current "Governance Revision が評価時のまま" {
         governanceRevision == currentGovernanceRevision
       } else StaleEvaluation
@@ -169,7 +220,7 @@ context ChangeManagement {
 
     /// 外部反映は完了したが、Governance 側の確定が競合した。
     command requireRecovery(reason: String) "回復を要求する"
-      Publishing | PublicationIncomplete -> RecoveryRequired
+      Publishing | PublicationIncomplete | Integrating -> RecoveryRequired
       changes reason = reason
       emits RecoveryRequested
 
@@ -231,6 +282,13 @@ context ChangeManagement {
   event PublicationStarted "反映開始" {
     changeSetId: ChangeSetId
   }
+  event IntegrationAwaited "統合検証待ち" {
+    changeSetId: ChangeSetId
+  }
+  event IntegrationEvidenceRecorded "統合検証証跡記録" {
+    changeSetId: ChangeSetId
+    submitted: IntegrationEvidence "記録された証跡"
+  }
   event PublicationIncompleteDetected "反映未完了" {
     changeSetId: ChangeSetId
   }
@@ -266,4 +324,7 @@ context ChangeManagement {
   error NothingToPublish
   error PublicationMismatch
   error PublicationComplete
+  error IntegrationUnverified
+  error NoIntegrationNeeded
+  error NotCombinedRevision
 }

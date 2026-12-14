@@ -9,6 +9,7 @@ import {
   ApproveRequest,
   EffectivePolicyQuery,
   EvidenceRequest,
+  IntegrationEvidenceRequest,
   ProposeChangeRequest,
   RejectRequest,
   ReviseChangeRequest,
@@ -104,6 +105,7 @@ function routes(app: App): Route[] {
   add('POST', '/api/change-sets/:id/approvals', async ({ actor, params, body }) => app.changeSets.approve(actor, params[0]!, parseBody(ApproveRequest, await body())));
   add('POST', '/api/change-sets/:id/approvals/withdraw', ({ actor, params }) => app.changeSets.withdrawApproval(actor, params[0]!));
   add('POST', '/api/change-sets/:id/evidence', async ({ actor, params, body }) => app.changeSets.recordEvidence(actor, params[0]!, parseBody(EvidenceRequest, await body())));
+  add('POST', '/api/change-sets/:id/integration-evidence', async ({ actor, params, body }) => app.changeSets.recordIntegrationEvidence(actor, params[0]!, parseBody(IntegrationEvidenceRequest, await body())));
   add('POST', '/api/change-sets/:id/reject', async ({ actor, params, body }) => app.changeSets.reject(actor, params[0]!, parseBody<{ reason: string }>(RejectRequest, await body()).reason));
   add('POST', '/api/change-sets/:id/cancel', ({ actor, params }) => app.changeSets.cancel(actor, params[0]!));
   add('POST', '/api/change-sets/:id/authorize', ({ actor, params }) => app.changeSets.authorize(actor, params[0]!));

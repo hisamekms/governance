@@ -90,26 +90,31 @@ export class GitChangeDiscovery implements ChangeManagement.ChangeDiscovery, Cha
    * first-parent history since the base holds exactly the reviewed content: the candidate itself (fast-forward),
    * a merge of the candidate whose tree is the clean merge result (no unreviewed edits in the merge), or a commit
    * whose tree equals the candidate's (squash or rebase onto an unchanged base). Anything else is not proven.
+   * A clean merge onto a moved base is reported with the merge commit as `combined`: the merge result was never
+   * verified, so the change set's checks must pass there before it commits.
    */
   async observe(targets: readonly { target: string; expected: string; base: string | null }[]): Promise<Observation[]> {
     return Promise.all(targets.map(async ({ target, expected, base }): Promise<Observation> => {
       const git = this.repo(target)?.git;
       const head = (await git?.head()) ?? null;
-      if (!git || !head) return { target, observed: head, head, via: null };
-      if (head === expected) return { target, observed: expected, head, via: 'exact' };
-      if (!base || !(await git.hasCommit(expected)) || !(await git.isAncestor(base, head))) return { target, observed: head, head, via: null };
+      const found = (via: Observation['via'], combined: string | null = null): Observation => ({ target, observed: expected, head, via, combined });
+      const notFound: Observation = { target, observed: head, head, via: null, combined: null };
+      if (!git || !head) return notFound;
+      if (head === expected) return found('exact');
+      if (!base || !(await git.hasCommit(expected)) || !(await git.isAncestor(base, head))) return notFound;
       const path = await git.firstParentPath(base, head);
-      if (path.some((c) => c.sha === expected)) return { target, observed: expected, head, via: 'exact' };
+      if (path.some((c) => c.sha === expected)) return found('exact');
       const expectedTree = await git.tree(expected);
       for (const c of path) {
         const [first, ...merged] = c.parents;
         if (first && merged.includes(expected) && merged.length === 1) {
           const clean = await git.mergeTree(first, expected);
-          if (clean && clean === (await git.tree(c.sha))) return { target, observed: expected, head, via: 'merge' };
+          const tree = await git.tree(c.sha);
+          if (clean && clean === tree) return found('merge', tree === expectedTree ? null : c.sha);
         }
       }
-      for (const c of path) if ((await git.tree(c.sha)) === expectedTree) return { target, observed: expected, head, via: 'tree' };
-      return { target, observed: head, head, via: null };
+      for (const c of path) if ((await git.tree(c.sha)) === expectedTree) return found('tree');
+      return notFound;
     }));
   }
 

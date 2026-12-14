@@ -175,7 +175,7 @@ async function viewChanges() {
     h('h2', {}, 'ChangeSet 一覧'),
     h('table', {}, h('tr', {}, ['id', 'title', 'state', 'proposer', 'updated'].map((x) => h('th', {}, x))),
       list.map((c) => h('tr', {}, h('td', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); state.param = c.id; render(); } }, c.id)),
-        h('td', {}, c.title), h('td', {}, tag(c.state, c.state === 'Committed' ? 'ok' : ['Rejected', 'RecoveryRequired', 'PublicationIncomplete'].includes(c.state) ? 'bad' : '')), h('td', {}, c.proposer), h('td', {}, c.updatedAt)))),
+        h('td', {}, c.title), h('td', {}, tag(c.state, c.state === 'Committed' ? 'ok' : ['Rejected', 'RecoveryRequired', 'PublicationIncomplete'].includes(c.state) ? 'bad' : c.state === 'Integrating' ? 'warn' : '')), h('td', {}, c.proposer), h('td', {}, c.updatedAt)))),
     h('h2', {}, '新しい ChangeSet（ProposeChangeRequest JSON）'),
     editor,
     h('div', { class: 'row' }, btn('提案', () => act(async () => {
@@ -183,6 +183,12 @@ async function viewChanges() {
       state.param = cs.id;
     }, '提案しました'))),
   ];
+}
+
+function evidenceTable(list, on) {
+  if (!list.length) return h('div', { class: 'muted' }, 'まだありません。');
+  return h('table', {}, h('tr', {}, ['check', 'result', 'verifier', 'on', 'at', 'detail'].map((x) => h('th', {}, x))),
+    list.map((e) => h('tr', {}, h('td', {}, e.check), h('td', {}, e.passed ? tag('passed', 'ok') : tag('failed', 'bad')), h('td', {}, e.verifier), h('td', {}, h('code', {}, on(e))), h('td', {}, e.at), h('td', {}, e.detail))));
 }
 
 async function viewChangeSet(id) {
@@ -199,12 +205,16 @@ async function viewChangeSet(id) {
     btn('認可', () => act(() => api('POST', path('authorize')), '認可しました')),
     ev && ev.targets.length > 0 ? btn('反映開始', () => act(() => api('POST', path('publication/start')), '反映を開始しました'), 'secondary') : null,
     ev && ev.targets.length > 0 ? btn('反映を観測', () => act(() => api('POST', path('publication/observe')), '観測しました'), 'secondary') : null,
-    ['Publishing', 'PublicationIncomplete'].includes(cs.state) && myRoles.includes('administrator') ? btn('回復へ移行', () => { const reason = prompt('理由（反映を証明できない事情）'); if (reason) act(() => api('POST', path('recovery/require'), { reason }), '回復待ちにしました'); }, 'danger') : null,
+    ['Publishing', 'PublicationIncomplete', 'Integrating'].includes(cs.state) && myRoles.includes('administrator') ? btn('回復へ移行', () => { const reason = prompt('理由（反映を証明できない事情）'); if (reason) act(() => api('POST', path('recovery/require'), { reason }), '回復待ちにしました'); }, 'danger') : null,
     cs.state === 'RecoveryRequired' && myRoles.includes('administrator') ? btn('回復を確定', () => act(() => api('POST', path('recover')), '確定しました'), 'secondary') : null,
     cs.state === 'RecoveryRequired' && myRoles.includes('administrator') ? btn('反映を放棄', () => { const reason = prompt('放棄の理由'); if (reason) act(() => api('POST', path('abandon'), { reason }), '放棄しました'); }, 'danger') : null,
     btn('却下', () => { const reason = prompt('却下理由'); if (reason) act(() => api('POST', path('reject'), { reason }), '却下しました'); }, 'danger'),
     btn('取消', () => act(() => api('POST', path('cancel')), '取り消しました'), 'danger'));
   const history = await api('GET', `/api/history?changeSet=${encodeURIComponent(id)}`);
+  // Every verification run, also those a later run replaced: a check that only passed on a rerun stays visible.
+  const runs = history.filter((e) => e.action === 'evidence' || e.action === 'integration-evidence');
+  const failedRuns = runs.filter((e) => !e.detail.passed);
+  const failedChecks = [...new Set(failedRuns.map((e) => e.detail.check))].map((c) => `${c} (${failedRuns.filter((e) => e.detail.check === c).length} 回)`);
   return [
     h('h2', {}, `${cs.title} `, tag(cs.state)),
     h('div', { class: 'muted' }, `${cs.id} · proposer ${cs.proposer} · version ${cs.version} · ${cs.updatedAt}`),
@@ -224,10 +234,26 @@ async function viewChangeSet(id) {
     ] : h('div', { class: 'card muted' }, '未評価です。'),
     h('h2', {}, '承認'),
     pre(cs.approvals),
-    h('h2', {}, '証跡'),
-    pre(cs.evidence),
-    cs.observations.length ? [h('h2', {}, '反映の観測'), h('table', {}, h('tr', {}, ['target', 'head', 'proof'].map((x) => h('th', {}, x))),
-      cs.observations.map((o) => h('tr', {}, h('td', {}, o.target), h('td', {}, h('code', {}, o.head ?? '—')), h('td', {}, o.via ? tag(o.via, 'ok') : tag('not proven', 'warn')))))] : null,
+    h('h2', {}, '証跡（検証項目ごとの最新の結果）'),
+    evidenceTable(cs.evidence, (e) => e.fingerprint.slice(0, 12)),
+    runs.length ? [
+      h('h2', {}, '検証の実行履歴'),
+      failedChecks.length ? h('div', { class: 'card' }, h('strong', {}, '失敗した実行があります: '), failedChecks.join(', '), h('div', { class: 'muted' }, '後の再実行で合格していても、不安定なテストや一時的な破損の可能性があります。')) : null,
+      h('table', {}, h('tr', {}, ['at', 'verifier', 'check', 'on', 'result'].map((x) => h('th', {}, x))),
+        runs.map((e) => h('tr', {}, h('td', {}, e.at), h('td', {}, e.actor), h('td', {}, e.detail.check),
+          h('td', {}, e.action === 'integration-evidence' ? ['merge ', h('code', {}, String(e.detail.revision).slice(0, 12))] : ['candidate ', h('code', {}, String(e.detail.fingerprint).slice(0, 12))]),
+          h('td', {}, e.detail.passed ? tag('passed', 'ok') : tag('failed', 'bad'))))),
+    ] : null,
+    cs.observations.length ? [h('h2', {}, '反映の観測'), h('table', {}, h('tr', {}, ['target', 'head', 'proof', 'merge result'].map((x) => h('th', {}, x))),
+      cs.observations.map((o) => h('tr', {}, h('td', {}, o.target), h('td', {}, h('code', {}, o.head ?? '—')), h('td', {}, o.via ? tag(o.via, 'ok') : tag('not proven', 'warn')),
+        h('td', {}, o.combined ? [h('code', {}, o.combined.slice(0, 12)), ' ', tag('要検証', 'warn')] : '—'))))] : null,
+    completion.integration.length ? [
+      h('h2', {}, '統合検証（基準が動いた後のマージ結果）'),
+      h('div', { class: 'muted' }, 'マージ結果は誰も検証していないため、検証義務をマージ結果でも満たすまで確定しません。失敗した場合は main を新しい ChangeSet で直すか、人間の管理者が回復へ移行します。'),
+      h('table', {}, h('tr', {}, ['target', 'merge result', 'unmet checks'].map((x) => h('th', {}, x))),
+        completion.integration.map((i) => h('tr', {}, h('td', {}, i.target), h('td', {}, h('code', {}, i.revision)), h('td', {}, i.unmet.length ? i.unmet.join(', ') : tag('all passed', 'ok'))))),
+      evidenceTable(cs.integrationEvidence, (e) => e.revision.slice(0, 12)),
+    ] : null,
     h('h2', {}, '項目'),
     pre({ items: cs.items, external: cs.external }),
     h('h2', {}, '履歴'),

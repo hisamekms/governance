@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The trusted verifier of the dogfooding setup. Given a change set, it runs the checks the verifier is assigned on a
 // clean checkout of each candidate commit (never on a working tree an agent edits) and submits the results as
-// evidence bound to the change set's current fingerprint. In a real deployment this runs in CI, and the `ci` token
+// evidence bound to the change set's current fingerprint. For a change set merged onto a moved base (Integrating),
+// it runs the unmet checks on the merge result and submits them as integration evidence. In a real deployment this runs in CI, and the `ci` token
 // is available only there; an agent must not hold it.
 //
 //   GOVERNANCE_TOKEN=$(cat ~/.governance/ci.token) node scripts/dogfood/verify.mjs cs_...
@@ -39,28 +40,43 @@ const api = async (method, path, body) => {
 
 const ROOT = resolve(import.meta.dirname, '..', '..');
 const cs = await api('GET', `/api/change-sets/${encodeURIComponent(id)}`);
-if (cs.state !== 'Evaluated' || !cs.evaluation) throw new Error(`${id} is ${cs.state}; evaluate it first`);
-const wanted = cs.evaluation.obligations.filter((o) => o.kind === 'verification' && !o.satisfied && CHECKS[o.check]).map((o) => o.check);
-const candidates = cs.external.filter((e) => e.repository === 'governance');
-if (!wanted.length || !candidates.length) {
+const path = `/api/change-sets/${encodeURIComponent(id)}`;
+// What to check, on which commit, and where the result goes: the candidate while the change set is Evaluated; the
+// merge result (combined revision) while it is Integrating, after a merge onto a moved base.
+let jobs;
+if (cs.state === 'Evaluated' && cs.evaluation) {
+  const wanted = cs.evaluation.obligations.filter((o) => o.kind === 'verification' && !o.satisfied && CHECKS[o.check]).map((o) => o.check);
+  jobs = cs.external.filter((e) => e.repository === 'governance').map((c) => ({
+    revision: c.candidate, checks: wanted,
+    submit: (check, passed, detail) => api('POST', `${path}/evidence`, { fingerprint: cs.evaluation.fingerprint, check, passed, detail }),
+  }));
+} else if (cs.state === 'Integrating') {
+  const report = await api('GET', `${path}/completion`);
+  jobs = report.integration.filter((i) => i.target === 'governance').map((i) => ({
+    revision: i.revision, checks: i.unmet.filter((check) => CHECKS[check]),
+    submit: (check, passed, detail) => api('POST', `${path}/integration-evidence`, { revision: i.revision, check, passed, detail }),
+  }));
+} else throw new Error(`${id} is ${cs.state}; evaluate it first`);
+jobs = jobs.filter((j) => j.checks.length);
+if (!jobs.length) {
   console.log('nothing to verify here');
   process.exit(0);
 }
-for (const c of candidates) {
+for (const job of jobs) {
   const dir = mkdtempSync(join(tmpdir(), 'gov-verify-'));
   const run = (cmd, args) => spawnSync(cmd, args, { cwd: dir, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GOVERNANCE_TOKEN: '' } });
   try {
-    // A clean, detached copy of exactly the candidate commit, with dependencies from its own lockfile.
-    const add = spawnSync('git', ['-C', ROOT, 'worktree', 'add', '--detach', dir, c.candidate], { encoding: 'utf8' });
+    // A clean, detached copy of exactly that commit, with dependencies from its own lockfile.
+    const add = spawnSync('git', ['-C', ROOT, 'worktree', 'add', '--detach', dir, job.revision], { encoding: 'utf8' });
     if (add.status !== 0) throw new Error(add.stderr);
     const install = run('npm', ['ci', '--prefer-offline', '--no-audit', '--no-fund']);
-    for (const check of wanted) {
+    for (const check of job.checks) {
       const [cmd, args] = CHECKS[check];
       const r = install.status === 0 ? run(cmd, args) : install;
       const passed = r.status === 0;
       const tail = `${r.stdout}\n${r.stderr}`.trim().split('\n').filter((l) => !l.includes('ExperimentalWarning') && !l.includes('trace-warnings')).slice(-3).join(' | ');
-      const detail = `${check} on ${c.candidate.slice(0, 12)}: exit ${r.status}${install.status === 0 ? '' : ' (npm ci failed)'}; ${tail}`.slice(0, 1900);
-      await api('POST', `/api/change-sets/${encodeURIComponent(id)}/evidence`, { fingerprint: cs.evaluation.fingerprint, check, passed, detail });
+      const detail = `${check} on ${job.revision.slice(0, 12)}: exit ${r.status}${install.status === 0 ? '' : ' (npm ci failed)'}; ${tail}`.slice(0, 1900);
+      await job.submit(check, passed, detail);
       console.log(`${passed ? 'passed' : 'FAILED'}  ${check}  ${detail}`);
     }
   } finally {
