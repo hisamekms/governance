@@ -186,8 +186,11 @@ export class ChangeSetService {
       fingerprint: branded(makeFingerprint(req.fingerprint), 'fingerprint'),
       passed: req.passed,
     };
+    const before = r.aggregate.state === 'Evaluated' ? r.aggregate.evidence : [];
     const agg = aggregateOf(unwrap(anyState.recordEvidence(r.aggregate, { submitted }), 'record evidence'));
-    return this.save(r, agg, { evidenceDetails: [...r.evidenceDetails, { detail: req.detail, at: this.deps.clock.now() }] }, actor, 'evidence', {
+    // Details stay aligned with the evidence list, which keeps only the latest run of each check.
+    const evidenceDetails = [...r.evidenceDetails.filter((_, i) => before[i]?.check !== req.check), { detail: req.detail, at: this.deps.clock.now() }];
+    return this.save(r, agg, { evidenceDetails }, actor, 'evidence', {
       check: req.check, passed: req.passed, fingerprint: req.fingerprint,
     });
   }

@@ -132,6 +132,25 @@ describe('approvals, evidence and staleness', () => {
     expect(deps.repo.history().map((h) => h.action)).toContain('withdraw-approval');
   });
 
+  test('only the latest evidence for a check counts: a later failure takes it back, a re-run passes it again', async () => {
+    deps.discovery.heads.set('app', sha('a'));
+    deps.discovery.assessments.set(sha('b'), { changes: [{ ref: 'app:x.ts', target: 'implementation', operation: 'update', impact: 'unknown', scope: ROOT_SCOPE, source: 'git', detail: '' }] });
+    const cs = await proposeAndEvaluate([], [{ repository: 'app', base: sha('a'), candidate: sha('b') }]);
+    const fp = cs.evaluation!.fingerprint;
+    for (const o of cs.evaluation!.obligations) if (o.kind === 'approval') svc.approve(otherAgent, cs.id, { fingerprint: fp, role: o.role! });
+    const run = (check: string, passed: boolean, detail: string) => svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check, passed, detail });
+    run('build', true, 'run 1');
+    run('unit-tests', true, 'run 1');
+    expect(svc.completion(cs.id).canAuthorize).toBe(true);
+    const failed = run('build', false, 'run 2: flaky');
+    expect(failed.evidence.filter((e) => e.check === 'build')).toEqual([expect.objectContaining({ passed: false, detail: 'run 2: flaky' })]);
+    expect(svc.completion(cs.id).unmet.map((o) => o.id)).toEqual(['check:build']);
+    const rerun = run('build', true, 'run 3');
+    expect(rerun.evidence.map((e) => [e.check, e.passed, e.detail])).toEqual([['unit-tests', true, 'run 1'], ['build', true, 'run 3']]);
+    expect(svc.completion(cs.id).canAuthorize).toBe(true);
+    expect(deps.repo.history().filter((h) => h.action === 'evidence')).toHaveLength(4); // every run stays in the history
+  });
+
   test('an approval for another fingerprint is refused', async () => {
     const cs = await proposeAndEvaluate([latency('lat.x')]);
     expect(() => svc.approve(otherAgent, cs.id, { fingerprint: 'f'.repeat(64), role: 'reviewer' })).toThrow(/FingerprintMismatch/);
@@ -271,8 +290,8 @@ describe('publication', () => {
     const cs = await proposeAndEvaluate(items, external);
     const fp = cs.evaluation!.fingerprint;
     for (const o of cs.evaluation!.obligations) {
-      if (o.kind === 'approval') svc.approve(o.role === 'reviewer' ? otherAgent : admin, cs.id, { fingerprint: fp, role: o.role });
-      else if (!o.satisfied) svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check: o.check, passed: true, detail: '' });
+      if (o.kind === 'approval') svc.approve(o.role === 'reviewer' ? otherAgent : admin, cs.id, { fingerprint: fp, role: o.role! });
+      else if (!o.satisfied) svc.recordEvidence(verifier, cs.id, { fingerprint: fp, check: o.check!, passed: true, detail: '' });
     }
     return cs.id;
   }

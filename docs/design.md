@@ -67,6 +67,7 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
   証明できない場合（main が動いた後の squash、編集入りのマージ等）は Committed にしない。全対象が証明されたら Committed、一部だけ動いた場合は PublicationIncomplete。Governance 状態が評価後に変わっていれば RecoveryRequired。
 - 証明できない反映は、人間の管理者が RecoveryRequired に移し、証明できる状態に整えて回復（Committed）するか、放棄（Cancelled。何も確定しない。main 上の実際の内容は新しい ChangeSet で統治し直す）する。分散トランザクションは使わない。内部のみの変更は SQLite の 1 トランザクション（OCC: ChangeSet version と workspace revision）で現在状態と履歴を書く。
 - 改訂（revise）は Draft / Evaluated / Stale から Draft に戻し、評価・承認・証跡を捨てる。
+- **証跡は検証項目ごとに最新の 1 件だけを数える**（`recordEvidence` が同じ検証項目の古い証跡を置き換える）。CI の再実行はできる。後から失敗すれば未充足に戻り、再実行で成功すれば充足する。以前は成功が 1 件あれば充足としていたため、不安定なテストを成功するまで再実行して通せ、承認後に出た失敗も無視されていた。過去の実行（成否）は履歴に残る。
 - **承認の取り消し**（`withdrawApproval`、MCP `withdraw_approval`）: 承認者は Evaluated の間だけ自分の承認（全ロール分）を取り消せる。他者の承認は取り消せない（取り消す承認がなければ NoApproval）。取り消した承認は義務の充足に数えない。認可後は取り消せない。認可は全義務の充足を確かめた時点の判断で、取り消しで遡って無効にすると確定済みの内容と矛盾するため。承認を撤回したい理由が認可後に見つかった場合は、新しい ChangeSet で戻す。
 
 ## 6. 義務と変更権限
@@ -112,7 +113,6 @@ Draft → Evaluated → Authorized → (Publishing → Committed | PublicationIn
 - 改名と同時に中身も変えた要素は改名として検出しない（削除＋新規）。
 - `dt:*` スコープの移行は Binding の付け替えのみ。split は Binding を複製する。
 - ChangeSet のコメントは未実装。
-- 同じ fingerprint・検証項目に成功と失敗の証跡が両方あれば、成功が 1 つあれば充足とみなす（CI の再実行を許すため）。
 - 管理者が 1 人だけだと、その人が提案した Policy 変更は自己承認できない（設計どおり）。2 人目の人間の管理者を管理 CLI で追加する。
 - 承認・反映の観測はポーリング（`observe_publication`）。Webhook はない。
 - main が動いた後の squash マージは内容の同一性を機械的に証明できないため、人間の管理者の回復か放棄が必要。

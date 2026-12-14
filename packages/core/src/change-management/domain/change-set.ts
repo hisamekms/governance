@@ -76,7 +76,7 @@ export const changeSetCommands: CM.ChangeSetCommands = {
     Evaluated: (cs, { submitted }) =>
       ok({
         Evaluated: {
-          set: { evidence: [...cs.evidence, submitted] },
+          set: { evidence: [...cs.evidence.filter((e) => e.check !== submitted.check), submitted] },
           events: { 'ChangeManagement.EvidenceRecorded': { type: 'ChangeManagement.EvidenceRecorded', changeSetId: cs.id, submitted } },
         },
       }),

@@ -116,11 +116,12 @@ context ChangeManagement {
       changes approvals = before.approvals.filter(a => a.approver != approver)
       emits ApprovalWithdrawn
 
+    /// 同じ検証項目の証跡は最新の 1 件だけを残す（再実行で後から失敗すれば未充足に戻る）。過去の実行は履歴に残る。
     command recordEvidence(submitted: Evidence) "証跡を記録する"
       Evaluated -> Evaluated
       requires notProposer "提案者は証跡を発行できない" { submitted.verifier != proposer } else SelfVerification
       requires sameEvaluation "同じ評価への証跡" { submitted.fingerprint == fingerprint } else FingerprintMismatch
-      changes evidence = [... before.evidence, submitted]
+      changes evidence = [... before.evidence.filter(e => e.check != submitted.check), submitted]
       emits EvidenceRecorded
 
     /// 基準 Revision・Policy Revision が評価時のままで、阻害要因がなく、全義務が充足していれば確定を許可する。
