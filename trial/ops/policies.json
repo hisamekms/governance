@@ -1,0 +1,26 @@
+{
+  "title": "検証用の Policy: 自律・AI レビュー・人間の 3 区分",
+  "intent": "Tatekae の変更を、影響と場所で 3 つに分ける。影響が小さいと分類された変更は自律、分類できない実装はAIレビュー、不変条件・金額・個人情報は人間の承認。",
+  "items": [
+    {"op": "policy.put", "expectedRevision": null, "policy": {
+      "id": "trial-baseline", "title": "Tatekae 基本",
+      "rationale": "影響が小さいと管理者が分類した変更は任せる。それ以外は独立したレビューを通す。不変条件は人間が決める。",
+      "rules": [
+        {"selector": {"targets": ["implementation", "test"], "impacts": ["editorial", "equivalent", "compatible"]}, "effect": {"changeAuthority": "autonomous", "checks": ["build", "unit-tests"]}, "rationale": "文書・文言・テストの追加など、影響が小さいと分類された変更"},
+        {"selector": {"targets": ["implementation", "test"], "impacts": ["breaking", "unknown"]}, "effect": {"changeAuthority": "ai_review", "checks": ["build", "unit-tests"]}, "rationale": "影響を分類できない実装とテストの変更"},
+        {"selector": {"targets": ["model"]}, "effect": {"changeAuthority": "ai_review", "checks": ["dt-check"]}, "rationale": "モデルの変更"},
+        {"selector": {"targets": ["model"], "definitionTypes": ["business.invariant"]}, "effect": {"changeAuthority": "human_approval"}, "rationale": "不変条件と事前条件は業務のルールそのもの"}
+      ]}},
+    {"op": "policy.put", "expectedRevision": null, "policy": {
+      "id": "trial-money", "title": "金額",
+      "rationale": "精算額の計算を誤ると、お金が消えるか増える。",
+      "rules": [{"selector": {"targets": ["implementation", "model"]}, "effect": {"changeAuthority": "human_approval"}}]}},
+    {"op": "policy.put", "expectedRevision": null, "policy": {
+      "id": "trial-privacy", "title": "個人情報",
+      "rationale": "振込先口座は個人情報。出し方を変えるのは人間が決める。",
+      "rules": [{"selector": {"targets": ["implementation", "model"]}, "effect": {"changeAuthority": "human_approval"}}]}},
+    {"op": "binding.put", "expectedRevision": null, "binding": {"id": "root-trial-baseline", "policyId": "trial-baseline", "target": {"provider": "gov", "namespace": "workspace", "externalId": "root"}, "includeDescendants": true}},
+    {"op": "binding.put", "expectedRevision": null, "binding": {"id": "settlement-trial-money", "policyId": "trial-money", "target": {"provider": "dt", "namespace": "aggregate", "externalId": "Expense.Settlement"}, "includeDescendants": true}},
+    {"op": "binding.put", "expectedRevision": null, "binding": {"id": "payout-trial-privacy", "policyId": "trial-privacy", "target": {"provider": "dt", "namespace": "context", "externalId": "Payout"}, "includeDescendants": true}}
+  ]
+}

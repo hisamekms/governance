@@ -1,0 +1,32 @@
+/// 精算額の振込先。口座情報は個人情報。
+context Payout "振込" {
+  id AccountOwner "口座の持ち主（社員 ID）": String { value.length > 0 }
+  primitive BankCode "銀行コード": String { value.matches("^[0-9]{4}$") }
+  primitive BranchCode "支店コード": String { value.matches("^[0-9]{3}$") }
+  primitive AccountNumber "口座番号": String { value.matches("^[0-9]{7}$") }
+
+  /// 社員の振込先口座。本人だけが登録・変更する。
+  aggregate BankAccount "振込先口座" {
+    id: AccountOwner
+    bank: BankCode "銀行"
+    branch: BranchCode "支店"
+    accountNumber: AccountNumber "口座番号"
+    holder: String "名義"
+    invariant holderPresent "名義は空でない" { holder.length > 0 }
+
+    create command register(id: AccountOwner, bank: BankCode, branch: BranchCode, accountNumber: AccountNumber, holder: String) "登録する"
+      changes id = id, bank = bank, branch = branch, accountNumber = accountNumber, holder = holder
+      emits AccountRegistered
+
+    command change(bank: BankCode, branch: BranchCode, accountNumber: AccountNumber, holder: String) "変更する"
+      changes bank = bank, branch = branch, accountNumber = accountNumber, holder = holder
+      emits AccountChanged
+  }
+
+  event AccountRegistered "口座登録" {
+    owner: AccountOwner
+  }
+  event AccountChanged "口座変更" {
+    owner: AccountOwner
+  }
+}

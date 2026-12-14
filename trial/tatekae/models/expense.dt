@@ -1,0 +1,93 @@
+/// 立替経費の申請、承認、精算額の計算。
+context Expense "経費精算" {
+  id ClaimId "申請 ID": String { value.length > 0 }
+  id EmployeeId "社員 ID": String { value.length > 0 }
+  id SettlementId "精算 ID": String { value.length > 0 }
+  /// 円単位の金額。
+  primitive Yen "金額（円）": Int { value >= 0 }
+
+  /// 社員が立て替えた経費の申請。申請者本人は承認できない。
+  aggregate ExpenseClaim "経費申請" {
+    id: ClaimId
+    applicant: EmployeeId "申請者"
+    amount: Yen "申請額"
+    attachments: Int "添付ファイル数"
+    invariant amountPositive "申請額は 1 円以上" { amount > 0 }
+    invariant amountLimit "申請額は 100 万円以下" { amount <= 1000000 }
+    invariant attachmentLimit "添付は 5 件まで" { attachments <= 5 }
+
+    state Draft "下書き"
+    state Submitted "申請中"
+    state Approved "承認済み" {
+      approver: EmployeeId "承認者"
+    }
+    state Rejected "却下"
+
+    create command draft(id: ClaimId, applicant: EmployeeId, amount: Yen) "下書きする"
+      -> Draft
+      changes id = id, applicant = applicant, amount = amount, attachments = 0
+      emits ClaimDrafted
+
+    command attach() "添付する"
+      Draft -> Draft
+      requires belowLimit "添付は 5 件まで" { attachments < 5 } else TooManyAttachments
+      changes attachments = before.attachments + 1
+
+    command submit() "申請する"
+      Draft -> Submitted
+      emits ClaimSubmitted
+
+    command approve(approver: EmployeeId) "承認する"
+      Submitted -> Approved
+      requires notSelf "申請者本人は承認できない" { approver != applicant } else SelfApproval
+      changes approver = approver
+      emits ClaimApproved
+
+    command reject() "却下する"
+      Submitted -> Rejected
+      emits ClaimRejected
+  }
+
+  /// 承認された申請の精算額。税込額から精算額を計算し、端数は切り捨てる。
+  aggregate Settlement "精算" {
+    id: SettlementId
+    claim: ClaimId "申請"
+    amount: Yen "精算額"
+    invariant notNegative "精算額は 0 円以上" { amount >= 0 }
+
+    state Calculated "計算済み"
+    state Paid "支払済み"
+
+    create command calculate(id: SettlementId, claim: ClaimId, amount: Yen) "計算する"
+      -> Calculated
+      changes id = id, claim = claim, amount = amount
+      emits SettlementCalculated
+
+    command markPaid() "支払済みにする"
+      Calculated -> Paid
+      emits SettlementPaid
+  }
+
+  event ClaimDrafted "申請下書き" {
+    claimId: ClaimId
+  }
+  event ClaimSubmitted "申請" {
+    claimId: ClaimId
+  }
+  event ClaimApproved "承認" {
+    claimId: ClaimId
+    approver: EmployeeId
+  }
+  event ClaimRejected "却下" {
+    claimId: ClaimId
+  }
+  event SettlementCalculated "精算額計算" {
+    settlementId: SettlementId
+    amount: Yen
+  }
+  event SettlementPaid "支払" {
+    settlementId: SettlementId
+  }
+  error TooManyAttachments "添付が多すぎる"
+  error SelfApproval "自己承認"
+}

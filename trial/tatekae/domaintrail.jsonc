@@ -1,0 +1,5 @@
+{
+  "$schema": "./node_modules/domaintrail/schema/domaintrail.schema.json",
+  "language": 1,
+  "sources": ["models/**/*.dt"]
+}
